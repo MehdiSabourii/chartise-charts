@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Chartise Charts — چارت تحلیلی عمومی چارتایز</title>
+    <meta name="description" content="چارت تحلیلی رایگان چارتایز بر پایه Vela با داده‌های واقعی بازار" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="chartise-shell">
+      <header id="chartise-topbar">
+        <div class="brand-group">
+          <a href="https://chartise.com" target="_top" class="brand-link" title="بازگشت به چارتایز">
+            <span class="brand-dot"></span>
+            <span class="brand-name">Chartise</span>
+          </a>
+          <span id="feed-badge" class="feed-badge status-loading">در حال اتصال…</span>
+          <span id="feed-meta" class="feed-meta"></span>
+        </div>
+
+        <div class="actions-group">
+          <button id="copy-link-btn" type="button" class="action-btn" title="کپی لینک مستقیم تحلیل">
+            کپی لینک
+          </button>
+          <a id="fullscreen-link-btn" href="./" target="_blank" rel="noreferrer" class="action-btn action-primary" style="display: none;">
+            باز کردن تمام‌صفحه
+          </a>
+        </div>
+      </header>
+
+      <main id="chart-root"></main>
+
+      <footer id="chartise-footer">
+        <span>Powered by <a href="https://github.com/LuxAlgo/Vela" target="_blank" rel="noreferrer">Vela</a> (Apache-2.0) • Chartise Public Charts</span>
+        <span id="attribution-note">ذخیره محلی تحلیل در مرورگر فعال است</span>
+      </footer>
+    </div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

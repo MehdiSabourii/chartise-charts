@@ -12,7 +12,86 @@ import { createChartiseGuestStorage } from './storage';
 import { registerChartiseFaLocale } from './faLocale';
 
 const PERSIST_KEY = 'chartise-public-v1';
+const LANG_KEY = 'chartise-charts:lang';
 const PRODUCTION_API_BASE = 'https://app.chartise.com';
+
+type UiLocale = 'en' | 'fa';
+
+const UI_STRINGS: Record<
+  UiLocale,
+  {
+    copyLink: string;
+    copied: string;
+    shareAnalysis: string;
+    shareCopied: string;
+    fullscreen: string;
+    persistenceNote: string;
+    toggleBtn: string;
+    statusLive: string;
+    statusHistorical: string;
+    statusDelayed: string;
+    statusLoading: string;
+    statusUnavailable: string;
+    sharedNotice: string;
+    saveShared: string;
+    backToMine: string;
+    dismiss: string;
+    unsupportedTf: (tf: string) => string;
+  }
+> = {
+  en: {
+    copyLink: 'Copy Link',
+    copied: 'Copied ✓',
+    shareAnalysis: 'Share Analysis',
+    shareCopied: 'Analysis Copied ✓',
+    fullscreen: 'Fullscreen',
+    persistenceNote: 'Local browser persistence enabled',
+    toggleBtn: 'FA',
+    statusLive: 'Live',
+    statusHistorical: 'Historical',
+    statusDelayed: 'Delayed',
+    statusLoading: 'Loading…',
+    statusUnavailable: 'No Data',
+    sharedNotice: 'Shared analysis preview (read-only — your edits will not affect the original link)',
+    saveShared: 'Save to My Charts',
+    backToMine: 'Back to My Chart',
+    dismiss: 'Dismiss',
+    unsupportedTf: (tf: string) =>
+      `Timeframe "${tf}" is not supported on the public feed. Available: ${PUBLIC_TIMEFRAMES.join(', ')}`
+  },
+  fa: {
+    copyLink: 'کپی لینک بازار',
+    copied: 'کپی شد ✓',
+    shareAnalysis: 'اشتراک‌گذاری تحلیل',
+    shareCopied: 'لینک تحلیل کپی شد ✓',
+    fullscreen: 'باز کردن تمام‌صفحه',
+    persistenceNote: 'ذخیره محلی تحلیل در مرورگر فعال است',
+    toggleBtn: 'EN',
+    statusLive: 'زنده',
+    statusHistorical: 'تاریخی',
+    statusDelayed: 'با تأخیر',
+    statusLoading: 'در حال دریافت…',
+    statusUnavailable: 'بدون داده',
+    sharedNotice: 'نمای تحلیل اشتراک‌گذاری‌شده (فقط‌خواندنی — تغییرات شما روی لینک اصلی ذخیره نمی‌شود)',
+    saveShared: 'ذخیره در تحلیل‌های من',
+    backToMine: 'بازگشت به چارت خودم',
+    dismiss: 'بستن',
+    unsupportedTf: (tf: string) =>
+      `تایم‌فریم «${tf}» در فید عمومی پشتیبانی نمی‌شود. بازه‌های مجاز: ${PUBLIC_TIMEFRAMES.join('، ')}`
+  }
+};
+
+function resolveInitialLocale(urlParams: URLSearchParams): UiLocale {
+  const paramLang = urlParams.get('lang')?.toLowerCase();
+  if (paramLang === 'fa' || paramLang === 'en') return paramLang;
+  try {
+    const saved = window.localStorage.getItem(LANG_KEY);
+    if (saved === 'fa' || saved === 'en') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'en';
+}
 
 function getApiBase(): string {
   const isLocalDev =
@@ -63,9 +142,7 @@ function decodeAnalysisPayload(hashValue: string): string | null {
 function createReadOnlySharedStorage(sharedJson: string): WidgetStorage {
   return {
     get: (key) => (key === PERSIST_KEY ? sharedJson : null),
-    set: () => {
-      // Read-only preview: student edits never overwrite mentor's snapshot or local storage
-    },
+    set: () => {},
     remove: () => {}
   };
 }
@@ -99,25 +176,26 @@ function hideNotice() {
   if (banner) banner.style.display = 'none';
 }
 
-function updateFeedBanner(snap: FeedStatusSnapshot) {
+function updateFeedBanner(snap: FeedStatusSnapshot, locale: UiLocale) {
+  const t = UI_STRINGS[locale];
   const badge = document.getElementById('feed-badge');
   const meta = document.getElementById('feed-meta');
   if (badge) {
     badge.className = `feed-badge status-${snap.status}`;
     badge.textContent =
       snap.status === 'live'
-        ? 'زنده'
+        ? t.statusLive
         : snap.status === 'historical'
-          ? 'تاریخی'
+          ? t.statusHistorical
           : snap.status === 'delayed'
-            ? 'با تأخیر'
+            ? t.statusDelayed
             : snap.status === 'loading'
-              ? 'در حال دریافت…'
-              : 'بدون داده';
+              ? t.statusLoading
+              : t.statusUnavailable;
   }
   if (meta) {
     const timeText = snap.updatedAt
-      ? new Date(snap.updatedAt).toLocaleTimeString('fa-IR', {
+      ? new Date(snap.updatedAt).toLocaleTimeString(locale === 'fa' ? 'fa-IR' : 'en-US', {
           hour: '2-digit',
           minute: '2-digit',
           second: '2-digit'
@@ -127,10 +205,31 @@ function updateFeedBanner(snap: FeedStatusSnapshot) {
   }
 }
 
+function applyShellLanguage(locale: UiLocale) {
+  const t = UI_STRINGS[locale];
+  document.documentElement.lang = locale;
+  document.documentElement.dir = locale === 'fa' ? 'rtl' : 'ltr';
+
+  const langBtn = document.getElementById('lang-toggle-btn');
+  const copyBtn = document.getElementById('copy-link-btn');
+  const shareBtn = document.getElementById('share-analysis-btn');
+  const fsBtn = document.getElementById('fullscreen-link-btn');
+  const noteEl = document.getElementById('attribution-note');
+
+  if (langBtn) langBtn.textContent = t.toggleBtn;
+  if (copyBtn) copyBtn.textContent = t.copyLink;
+  if (shareBtn) shareBtn.textContent = t.shareAnalysis;
+  if (fsBtn) fsBtn.textContent = t.fullscreen;
+  if (noteEl) noteEl.textContent = t.persistenceNote;
+}
+
 async function bootstrap() {
   registerChartiseFaLocale();
 
   const urlParams = new URLSearchParams(window.location.search);
+  let currentLocale: UiLocale = resolveInitialLocale(urlParams);
+  applyShellLanguage(currentLocale);
+
   const explicitSymbol = urlParams.get('symbol');
   const rawExplicitTf = urlParams.get('tf') || urlParams.get('timeframe');
   const parsedExplicitTf = rawExplicitTf ? parseChartiseTimeframe(rawExplicitTf) : null;
@@ -151,13 +250,15 @@ async function bootstrap() {
     : localGuestStorage;
 
   let getActiveSeries = (): { symbol: string; timeframe: string } | null => null;
+  let lastStatusSnap: FeedStatusSnapshot | null = null;
 
   const provider = new ChartisePublicProvider({
     apiBase: getApiBase(),
     onStatus: (snap) => {
       const active = getActiveSeries();
       if (!active || (snap.symbol === active.symbol && snap.timeframe === active.timeframe)) {
-        updateFeedBanner(snap);
+        lastStatusSnap = snap;
+        updateFeedBanner(snap, currentLocale);
       }
     }
   });
@@ -168,10 +269,9 @@ async function bootstrap() {
   let initialTimeframe = parsedExplicitTf ? toVelaTimeframe(parsedExplicitTf) : '15';
 
   if (rawExplicitTf && !parsedExplicitTf) {
-    showNotice(
-      `تایم‌فریم «${rawExplicitTf}» در فید عمومی پشتیبانی نمی‌شود. بازه‌های مجاز: ${PUBLIC_TIMEFRAMES.join('، ')}`,
-      [{ label: 'بستن', onClick: hideNotice }]
-    );
+    showNotice(UI_STRINGS[currentLocale].unsupportedTf(rawExplicitTf), [
+      { label: UI_STRINGS[currentLocale].dismiss, onClick: hideNotice }
+    ]);
   }
 
   if (!isSharedPreview && !explicitSymbol && !parsedExplicitTf) {
@@ -197,8 +297,8 @@ async function bootstrap() {
     timeframes: ['1', '5', '15', '30', '60', '240', 'D'],
     live: true,
     theme: 'dark',
-    locale: 'fa',
-    direction: 'auto',
+    locale: currentLocale,
+    direction: currentLocale === 'fa' ? 'auto' : 'ltr',
     autofocus: true,
     persist: PERSIST_KEY,
     storage: activeStorage,
@@ -237,9 +337,10 @@ async function bootstrap() {
   }
 
   if (isSharedPreview && sharedSnapshotJson) {
-    showNotice('نمای تحلیل اشتراک‌گذاری‌شده (فقط‌خواندنی — تغییرات شما روی لینک اصلی ذخیره نمی‌شود)', [
+    const t = UI_STRINGS[currentLocale];
+    showNotice(t.sharedNotice, [
       {
-        label: 'ذخیره در تحلیل‌های من',
+        label: t.saveShared,
         primary: true,
         onClick: () => {
           localGuestStorage.set(PERSIST_KEY, sharedSnapshotJson);
@@ -247,7 +348,7 @@ async function bootstrap() {
         }
       },
       {
-        label: 'بازگشت به چارت خودم',
+        label: t.backToMine,
         onClick: () => {
           window.location.href = `${window.location.origin}${window.location.pathname}`;
         }
@@ -266,18 +367,39 @@ async function bootstrap() {
     fullscreenBtn.href = buildMarketShareUrl();
   }
 
+  const langToggleBtn = document.getElementById('lang-toggle-btn') as HTMLButtonElement | null;
+  if (langToggleBtn) {
+    langToggleBtn.addEventListener('click', () => {
+      currentLocale = currentLocale === 'en' ? 'fa' : 'en';
+      try {
+        window.localStorage.setItem(LANG_KEY, currentLocale);
+      } catch {
+        // ignore storage errors
+      }
+      applyShellLanguage(currentLocale);
+      ws.setLocale({
+        locale: currentLocale,
+        direction: currentLocale === 'fa' ? 'auto' : 'ltr'
+      });
+      if (lastStatusSnap) {
+        updateFeedBanner(lastStatusSnap, currentLocale);
+      }
+    });
+  }
+
   const copyBtn = document.getElementById('copy-link-btn') as HTMLButtonElement | null;
   if (copyBtn) {
     copyBtn.addEventListener('click', async () => {
       const shareUrl = buildMarketShareUrl();
+      const t = UI_STRINGS[currentLocale];
       try {
         await navigator.clipboard.writeText(shareUrl);
-        copyBtn.textContent = 'کپی شد ✓';
+        copyBtn.textContent = t.copied;
         setTimeout(() => {
-          copyBtn.textContent = 'کپی لینک بازار';
+          copyBtn.textContent = UI_STRINGS[currentLocale].copyLink;
         }, 1800);
       } catch {
-        window.prompt('لینک مستقیم بازار:', shareUrl);
+        window.prompt(t.copyLink, shareUrl);
       }
     });
   }
@@ -285,6 +407,7 @@ async function bootstrap() {
   const shareAnalysisBtn = document.getElementById('share-analysis-btn') as HTMLButtonElement | null;
   if (shareAnalysisBtn) {
     shareAnalysisBtn.addEventListener('click', async () => {
+      const t = UI_STRINGS[currentLocale];
       const snapshotJson =
         (isSharedPreview ? sharedSnapshotJson : localGuestStorage.get(PERSIST_KEY)) ||
         JSON.stringify({
@@ -302,12 +425,12 @@ async function bootstrap() {
       const analysisUrl = `${buildMarketShareUrl()}#analysis=${encoded}`;
       try {
         await navigator.clipboard.writeText(analysisUrl);
-        shareAnalysisBtn.textContent = 'لینک تحلیل کپی شد ✓';
+        shareAnalysisBtn.textContent = t.shareCopied;
         setTimeout(() => {
-          shareAnalysisBtn.textContent = 'اشتراک‌گذاری تحلیل';
+          shareAnalysisBtn.textContent = UI_STRINGS[currentLocale].shareAnalysis;
         }, 2000);
       } catch {
-        window.prompt('لینک اشتراک‌گذاری تحلیل:', analysisUrl);
+        window.prompt(t.shareAnalysis, analysisUrl);
       }
     });
   }
@@ -320,7 +443,8 @@ async function bootstrap() {
     if (active) {
       const cachedStatus = provider.getStatus(active.symbol, active.timeframe);
       if (cachedStatus) {
-        updateFeedBanner(cachedStatus);
+        lastStatusSnap = cachedStatus;
+        updateFeedBanner(cachedStatus, currentLocale);
       }
     }
   };

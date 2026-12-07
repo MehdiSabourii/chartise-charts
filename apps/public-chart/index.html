@@ -1,33 +1,37 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>Chartise Charts — چارت تحلیلی عمومی چارتایز</title>
-    <meta name="description" content="چارت تحلیلی رایگان چارتایز بر پایه Vela با داده‌های واقعی بازار" />
+    <title>Chartise Charts — Free Technical Analysis Chart</title>
+    <meta name="description" content="Free Chartise public technical analysis chart powered by Vela with real market data" />
+    <link rel="icon" type="image/png" href="./logo-element.png" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <div id="chartise-shell">
       <header id="chartise-topbar">
         <div class="brand-group">
-          <a href="https://chartise.com" target="_top" class="brand-link" title="بازگشت به چارتایز">
-            <span class="brand-dot"></span>
-            <span class="brand-name">Chartise</span>
+          <a href="https://chartise.com" target="_top" class="brand-link" title="Chartise">
+            <img src="./logo-white.png" alt="Chartise" class="brand-logo-full" />
+            <img src="./logo-element.png" alt="Chartise" class="brand-logo-mobile" />
           </a>
-          <span id="feed-badge" class="feed-badge status-loading">در حال اتصال…</span>
+          <span id="feed-badge" class="feed-badge status-loading">Connecting…</span>
           <span id="feed-meta" class="feed-meta"></span>
         </div>
 
         <div class="actions-group">
-          <button id="copy-link-btn" type="button" class="action-btn" title="کپی لینک مستقیم نماد و تایم‌فریم">
-            کپی لینک بازار
+          <button id="lang-toggle-btn" type="button" class="action-btn" title="Switch language / تغییر زبان">
+            FA
           </button>
-          <button id="share-analysis-btn" type="button" class="action-btn action-accent" title="اشتراک‌گذاری لینک تحلیل همراه با خطوط و اندیکاتورها">
-            اشتراک‌گذاری تحلیل
+          <button id="copy-link-btn" type="button" class="action-btn" title="Copy direct symbol & timeframe link">
+            Copy Link
+          </button>
+          <button id="share-analysis-btn" type="button" class="action-btn action-accent" title="Share analysis with drawings & indicators">
+            Share Analysis
           </button>
           <a id="fullscreen-link-btn" href="./" target="_blank" rel="noreferrer" class="action-btn action-primary" style="display: none;">
-            باز کردن تمام‌صفحه
+            Fullscreen
           </a>
         </div>
       </header>
@@ -41,7 +45,7 @@
 
       <footer id="chartise-footer">
         <span>Powered by <a href="https://github.com/LuxAlgo/Vela" target="_blank" rel="noreferrer">Vela</a> (Apache-2.0) • Chartise Public Charts</span>
-        <span id="attribution-note">ذخیره محلی تحلیل در مرورگر فعال است</span>
+        <span id="attribution-note">Local browser persistence enabled</span>
       </footer>
     </div>
 

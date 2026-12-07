@@ -85,7 +85,7 @@ async function bootstrap() {
   }
 
   const ws = new VelaWorkspace('#chart-root', {
-    layout: false,
+    layout: '1',
     symbol: initialSymbol,
     timeframe: initialTimeframe,
     timeframes: ['1', '5', '15', '30', '60', '240', 'D'],
@@ -94,12 +94,9 @@ async function bootstrap() {
     autofocus: true,
     persist: PERSIST_KEY,
     storage,
+    settings: { hidden: ['advanced'] },
     providers: {
       chartise: () => provider
-    },
-    topbar: {
-      left: ['symbol', 'timeframes', 'style', 'undo-redo'],
-      right: ['screenshot', 'fullscreen']
     },
     drawingToolbar: true,
     bottombar: true,
@@ -107,20 +104,28 @@ async function bootstrap() {
     watermark: true
   });
 
-  // Enforce explicit URL symbol/timeframe after workspace restores persisted document
-  const mainCell = ws.cells()[0];
-  if (mainCell && (explicitSymbol || explicitTf)) {
+  const getActiveCell = () => {
+    try {
+      return ws.active || ws.cells()[0];
+    } catch {
+      return ws.cells()[0];
+    }
+  };
+
+  // Enforce explicit URL symbol/timeframe on the active cell after workspace restores persisted state
+  const activeCellAtBoot = getActiveCell();
+  if (activeCellAtBoot && (explicitSymbol || explicitTf)) {
     if (explicitSymbol) {
-      mainCell.setSymbol(initialSymbol);
+      activeCellAtBoot.setSymbol(initialSymbol);
     }
     if (explicitTf) {
-      mainCell.setTimeframe(initialTimeframe);
+      activeCellAtBoot.setTimeframe(initialTimeframe);
     }
   }
 
-  // Keep URL query synchronized cleanly & wire Copy Link / Open Fullscreen buttons
+  // Keep URL query synchronized with the active chart cell in single or multi-chart mode
   const buildShareUrl = () => {
-    const activeCell = ws.cells()[0];
+    const activeCell = getActiveCell();
     const currentSym = provider.resolveAlias(activeCell?.symbol || initialSymbol);
     const currentTf = toChartiseTimeframe(activeCell?.timeframe || initialTimeframe);
     const url = new URL(window.location.href);
@@ -150,12 +155,19 @@ async function bootstrap() {
     });
   }
 
-  // Update fullscreen link href when symbol/timeframe changes
-  if (mainCell && fullscreenBtn) {
-    mainCell.chart.on('market:changed', () => {
+  const syncShareLink = () => {
+    if (fullscreenBtn && isEmbed) {
       fullscreenBtn.href = buildShareUrl();
-    });
+    }
+  };
+
+  for (const cell of ws.cells()) {
+    cell.chart.on('market:changed', syncShareLink);
   }
+  ws.on('cell:created', ({ id }) => {
+    ws.cell(id)?.chart.on('market:changed', syncShareLink);
+  });
+  ws.on('active:changed', syncShareLink);
 }
 
 void bootstrap();

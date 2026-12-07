@@ -1,21 +1,102 @@
 import { VelaWorkspace } from '../../src/workspace';
+import type { WidgetStorage } from '../../src/widget';
 import {
   ChartisePublicProvider,
   FeedStatusSnapshot,
+  PUBLIC_TIMEFRAMES,
+  parseChartiseTimeframe,
   toChartiseTimeframe,
   toVelaTimeframe
 } from './chartiseProvider';
 import { createChartiseGuestStorage } from './storage';
+import { registerChartiseFaLocale } from './faLocale';
 
 const PERSIST_KEY = 'chartise-public-v1';
+const PRODUCTION_API_BASE = 'https://app.chartise.com';
 
 function getApiBase(): string {
-  const params = new URLSearchParams(window.location.search);
-  const override = params.get('apiBase');
-  if (override && /^https?:\/\//i.test(override)) return override;
+  const isLocalDev =
+    Boolean((import.meta as any).env?.DEV) ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+
+  if (isLocalDev) {
+    const params = new URLSearchParams(window.location.search);
+    const override = params.get('apiBase');
+    if (override && /^https?:\/\//i.test(override)) return override;
+  }
+
   const envBase = (import.meta as any).env?.VITE_CHARTISE_API_BASE;
-  if (envBase) return String(envBase);
-  return 'https://app.chartise.com';
+  if (envBase && /^https?:\/\//i.test(String(envBase))) return String(envBase);
+  return PRODUCTION_API_BASE;
+}
+
+function encodeAnalysisPayload(json: string): string {
+  const bytes = new TextEncoder().encode(json);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function decodeAnalysisPayload(hashValue: string): string | null {
+  try {
+    const b64 = hashValue.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    const binary = atob(b64 + pad);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const decoded = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(decoded);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.charts)) {
+      return null;
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+function createReadOnlySharedStorage(sharedJson: string): WidgetStorage {
+  return {
+    get: (key) => (key === PERSIST_KEY ? sharedJson : null),
+    set: () => {
+      // Read-only preview: student edits never overwrite mentor's snapshot or local storage
+    },
+    remove: () => {}
+  };
+}
+
+function showNotice(
+  message: string,
+  actions: Array<{ label: string; onClick: () => void; primary?: boolean }> = []
+) {
+  const banner = document.getElementById('notice-banner');
+  const textEl = document.getElementById('notice-text');
+  const actionsEl = document.getElementById('notice-actions');
+  if (!banner || !textEl || !actionsEl) return;
+
+  textEl.textContent = message;
+  actionsEl.innerHTML = '';
+
+  for (const act of actions) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = act.primary ? 'action-btn action-primary' : 'action-btn';
+    btn.textContent = act.label;
+    btn.addEventListener('click', act.onClick);
+    actionsEl.appendChild(btn);
+  }
+
+  banner.style.display = 'flex';
+}
+
+function hideNotice() {
+  const banner = document.getElementById('notice-banner');
+  if (banner) banner.style.display = 'none';
 }
 
 function updateFeedBanner(snap: FeedStatusSnapshot) {
@@ -47,17 +128,28 @@ function updateFeedBanner(snap: FeedStatusSnapshot) {
 }
 
 async function bootstrap() {
+  registerChartiseFaLocale();
+
   const urlParams = new URLSearchParams(window.location.search);
   const explicitSymbol = urlParams.get('symbol');
-  const explicitTf = urlParams.get('tf') || urlParams.get('timeframe');
+  const rawExplicitTf = urlParams.get('tf') || urlParams.get('timeframe');
+  const parsedExplicitTf = rawExplicitTf ? parseChartiseTimeframe(rawExplicitTf) : null;
   const isEmbed = urlParams.get('embed') === '1' || window.self !== window.top;
+
+  const hashMatch = window.location.hash.match(/#analysis=([A-Za-z0-9_-]+)/);
+  const sharedSnapshotJson = hashMatch?.[1] ? decodeAnalysisPayload(hashMatch[1]) : null;
+  const isSharedPreview = Boolean(sharedSnapshotJson);
 
   const fullscreenBtn = document.getElementById('fullscreen-link-btn') as HTMLAnchorElement | null;
   if (fullscreenBtn && isEmbed) {
     fullscreenBtn.style.display = 'inline-flex';
   }
 
-  const storage = createChartiseGuestStorage();
+  const localGuestStorage = createChartiseGuestStorage();
+  const activeStorage = sharedSnapshotJson
+    ? createReadOnlySharedStorage(sharedSnapshotJson)
+    : localGuestStorage;
+
   let getActiveSeries = (): { symbol: string; timeframe: string } | null => null;
 
   const provider = new ChartisePublicProvider({
@@ -70,21 +162,28 @@ async function bootstrap() {
     }
   });
 
-  // Load central Chartise symbol catalog before mounting workspace
   await provider.loadCatalog();
 
-  // Direct URL parameters (?symbol=XAUUSD&tf=15m) always take priority over persisted state
   let initialSymbol = explicitSymbol ? provider.resolveAlias(explicitSymbol) : 'XAUUSD';
-  let initialTimeframe = explicitTf ? toVelaTimeframe(explicitTf) : '15';
+  let initialTimeframe = parsedExplicitTf ? toVelaTimeframe(parsedExplicitTf) : '15';
 
-  if (!explicitSymbol && !explicitTf) {
-    const savedRaw = storage.get(PERSIST_KEY);
+  if (rawExplicitTf && !parsedExplicitTf) {
+    showNotice(
+      `تایم‌فریم «${rawExplicitTf}» در فید عمومی پشتیبانی نمی‌شود. بازه‌های مجاز: ${PUBLIC_TIMEFRAMES.join('، ')}`,
+      [{ label: 'بستن', onClick: hideNotice }]
+    );
+  }
+
+  if (!isSharedPreview && !explicitSymbol && !parsedExplicitTf) {
+    const savedRaw = localGuestStorage.get(PERSIST_KEY);
     if (savedRaw) {
       try {
         const parsed = JSON.parse(savedRaw);
-        const cell = parsed?.cells?.main || parsed;
-        if (cell?.symbol) initialSymbol = provider.resolveAlias(String(cell.symbol).replace(/^chartise:/i, ''));
-        if (cell?.timeframe) initialTimeframe = toVelaTimeframe(String(cell.timeframe));
+        const firstChart = parsed?.charts?.[0] || parsed?.cells?.main || parsed;
+        if (firstChart?.symbol) initialSymbol = provider.resolveAlias(String(firstChart.symbol));
+        if (firstChart?.timeframe && parseChartiseTimeframe(String(firstChart.timeframe))) {
+          initialTimeframe = toVelaTimeframe(String(firstChart.timeframe));
+        }
       } catch {
         // Ignore malformed local state
       }
@@ -98,9 +197,11 @@ async function bootstrap() {
     timeframes: ['1', '5', '15', '30', '60', '240', 'D'],
     live: true,
     theme: 'dark',
+    locale: 'fa',
+    direction: 'auto',
     autofocus: true,
     persist: PERSIST_KEY,
-    storage,
+    storage: activeStorage,
     providers: {
       chartise: () => provider
     },
@@ -127,52 +228,93 @@ async function bootstrap() {
     };
   };
 
-  // Enforce explicit URL symbol/timeframe on the active cell after workspace restores persisted state
-  const activeCellAtBoot = getActiveCell();
-  if (activeCellAtBoot && (explicitSymbol || explicitTf)) {
-    if (explicitSymbol) {
-      activeCellAtBoot.setSymbol(initialSymbol);
-    }
-    if (explicitTf) {
-      activeCellAtBoot.setTimeframe(initialTimeframe);
+  if (!isSharedPreview && (explicitSymbol || parsedExplicitTf)) {
+    const activeCellAtBoot = getActiveCell();
+    if (activeCellAtBoot) {
+      if (explicitSymbol) activeCellAtBoot.setSymbol(initialSymbol);
+      if (parsedExplicitTf) activeCellAtBoot.setTimeframe(initialTimeframe);
     }
   }
 
-  // Keep URL query synchronized with the active chart cell in single or multi-chart mode
-  const buildShareUrl = () => {
+  if (isSharedPreview && sharedSnapshotJson) {
+    showNotice('نمای تحلیل اشتراک‌گذاری‌شده (فقط‌خواندنی — تغییرات شما روی لینک اصلی ذخیره نمی‌شود)', [
+      {
+        label: 'ذخیره در تحلیل‌های من',
+        primary: true,
+        onClick: () => {
+          localGuestStorage.set(PERSIST_KEY, sharedSnapshotJson);
+          window.location.href = `${window.location.origin}${window.location.pathname}`;
+        }
+      },
+      {
+        label: 'بازگشت به چارت خودم',
+        onClick: () => {
+          window.location.href = `${window.location.origin}${window.location.pathname}`;
+        }
+      }
+    ]);
+  }
+
+  const buildMarketShareUrl = () => {
     const activeCell = getActiveCell();
     const currentSym = provider.resolveAlias(activeCell?.symbol || initialSymbol);
     const currentTf = toChartiseTimeframe(activeCell?.timeframe || initialTimeframe);
-    const url = new URL(window.location.href);
-    url.searchParams.delete('embed');
-    url.searchParams.set('symbol', currentSym);
-    url.searchParams.set('tf', currentTf);
-    return url.toString();
+    return `${window.location.origin}${window.location.pathname}?symbol=${encodeURIComponent(currentSym)}&tf=${encodeURIComponent(currentTf)}`;
   };
 
   if (fullscreenBtn && isEmbed) {
-    fullscreenBtn.href = buildShareUrl();
+    fullscreenBtn.href = buildMarketShareUrl();
   }
 
   const copyBtn = document.getElementById('copy-link-btn') as HTMLButtonElement | null;
   if (copyBtn) {
     copyBtn.addEventListener('click', async () => {
-      const shareUrl = buildShareUrl();
+      const shareUrl = buildMarketShareUrl();
       try {
         await navigator.clipboard.writeText(shareUrl);
         copyBtn.textContent = 'کپی شد ✓';
         setTimeout(() => {
-          copyBtn.textContent = 'کپی لینک';
+          copyBtn.textContent = 'کپی لینک بازار';
         }, 1800);
       } catch {
-        window.prompt('لینک مستقیم تحلیل:', shareUrl);
+        window.prompt('لینک مستقیم بازار:', shareUrl);
+      }
+    });
+  }
+
+  const shareAnalysisBtn = document.getElementById('share-analysis-btn') as HTMLButtonElement | null;
+  if (shareAnalysisBtn) {
+    shareAnalysisBtn.addEventListener('click', async () => {
+      const snapshotJson =
+        (isSharedPreview ? sharedSnapshotJson : localGuestStorage.get(PERSIST_KEY)) ||
+        JSON.stringify({
+          version: 1,
+          layout: '1',
+          charts: [
+            {
+              id: 'c1',
+              symbol: getActiveCell()?.symbol || initialSymbol,
+              timeframe: getActiveCell()?.timeframe || initialTimeframe
+            }
+          ]
+        });
+      const encoded = encodeAnalysisPayload(String(snapshotJson));
+      const analysisUrl = `${buildMarketShareUrl()}#analysis=${encoded}`;
+      try {
+        await navigator.clipboard.writeText(analysisUrl);
+        shareAnalysisBtn.textContent = 'لینک تحلیل کپی شد ✓';
+        setTimeout(() => {
+          shareAnalysisBtn.textContent = 'اشتراک‌گذاری تحلیل';
+        }, 2000);
+      } catch {
+        window.prompt('لینک اشتراک‌گذاری تحلیل:', analysisUrl);
       }
     });
   }
 
   const syncActiveCellContext = () => {
     if (fullscreenBtn && isEmbed) {
-      fullscreenBtn.href = buildShareUrl();
+      fullscreenBtn.href = buildMarketShareUrl();
     }
     const active = getActiveSeries();
     if (active) {
@@ -189,7 +331,7 @@ async function bootstrap() {
   ws.on('cell:created', ({ id }) => {
     ws.cell(id)?.chart.on('market:changed', syncActiveCellContext);
   });
-  ws.on('active:changed', syncActiveCellContext);
+  ws.on('cell:active', syncActiveCellContext);
 }
 
 void bootstrap();

@@ -20,14 +20,22 @@
         </div>
 
         <div class="actions-group">
-          <button id="copy-link-btn" type="button" class="action-btn" title="کپی لینک مستقیم تحلیل">
-            کپی لینک
+          <button id="copy-link-btn" type="button" class="action-btn" title="کپی لینک مستقیم نماد و تایم‌فریم">
+            کپی لینک بازار
+          </button>
+          <button id="share-analysis-btn" type="button" class="action-btn action-accent" title="اشتراک‌گذاری لینک تحلیل همراه با خطوط و اندیکاتورها">
+            اشتراک‌گذاری تحلیل
           </button>
           <a id="fullscreen-link-btn" href="./" target="_blank" rel="noreferrer" class="action-btn action-primary" style="display: none;">
             باز کردن تمام‌صفحه
           </a>
         </div>
       </header>
+
+      <div id="notice-banner" class="notice-banner" style="display: none;">
+        <span id="notice-text"></span>
+        <div id="notice-actions" class="notice-actions"></div>
+      </div>
 
       <main id="chart-root"></main>
 

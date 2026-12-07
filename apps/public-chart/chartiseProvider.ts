@@ -6,6 +6,7 @@ import type {
   SymbolDescriptor
 } from '../../src/core/ports/DataProvider';
 import type { Unsubscribe } from '../../src/core/util/types';
+import { DataUnavailableError } from '../../src/core/data-unavailable';
 
 export interface ChartisePublicSymbolMeta {
   symbol: string;
@@ -31,6 +32,9 @@ export interface FeedStatusSnapshot {
   message?: string | null;
 }
 
+export const PUBLIC_TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1D'] as const;
+export type CanonicalPublicTimeframe = (typeof PUBLIC_TIMEFRAMES)[number];
+
 const DEFAULT_FALLBACK_SYMBOLS: ChartisePublicSymbolMeta[] = [
   {
     symbol: 'XAUUSD',
@@ -42,7 +46,7 @@ const DEFAULT_FALLBACK_SYMBOLS: ChartisePublicSymbolMeta[] = [
     pricescale: 100,
     minmov: 1,
     decimals: 2,
-    supportedTimeframes: ['1m', '5m', '15m', '30m', '1h', '4h', '1D']
+    supportedTimeframes: [...PUBLIC_TIMEFRAMES]
   },
   {
     symbol: 'EURUSD',
@@ -54,61 +58,82 @@ const DEFAULT_FALLBACK_SYMBOLS: ChartisePublicSymbolMeta[] = [
     pricescale: 100000,
     minmov: 1,
     decimals: 5,
-    supportedTimeframes: ['1m', '5m', '15m', '30m', '1h', '4h', '1D']
+    supportedTimeframes: [...PUBLIC_TIMEFRAMES]
   }
 ];
 
-export function toChartiseTimeframe(velaTf: string): string {
-  const raw = String(velaTf || '15').trim();
-  const map: Record<string, string> = {
+/**
+ * Strictly parses a Vela or user timeframe into a supported Chartise public timeframe.
+ * Returns null if unsupported (never silently coerces 1W/1M to 15m).
+ */
+export function parseChartiseTimeframe(tf: string | null | undefined): CanonicalPublicTimeframe | null {
+  const raw = String(tf || '').trim();
+  if (!raw) return null;
+  const map: Record<string, CanonicalPublicTimeframe> = {
     '1': '1m',
     '1m': '1m',
+    M1: '1m',
     '5': '5m',
     '5m': '5m',
+    M5: '5m',
     '15': '15m',
     '15m': '15m',
+    M15: '15m',
     '30': '30m',
     '30m': '30m',
+    M30: '30m',
     '60': '1h',
     '1h': '1h',
+    '1H': '1h',
+    H1: '1h',
     '240': '4h',
     '4h': '4h',
+    '4H': '4h',
+    H4: '4h',
     D: '1D',
     '1D': '1D',
-    '1d': '1D'
+    '1d': '1D',
+    D1: '1D'
   };
-  return map[raw] || '15m';
+  return map[raw] || map[raw.toUpperCase()] || null;
+}
+
+export function toChartiseTimeframe(velaTf: string): CanonicalPublicTimeframe {
+  return parseChartiseTimeframe(velaTf) || '15m';
 }
 
 export function toVelaTimeframe(chartiseTf: string): string {
-  const raw = String(chartiseTf || '15m').trim();
-  const map: Record<string, string> = {
+  const parsed = parseChartiseTimeframe(chartiseTf);
+  if (!parsed) return '15';
+  const map: Record<CanonicalPublicTimeframe, string> = {
     '1m': '1',
-    '1': '1',
     '5m': '5',
-    '5': '5',
     '15m': '15',
-    '15': '15',
     '30m': '30',
-    '30': '30',
     '1h': '60',
-    '60': '60',
     '4h': '240',
-    '240': '240',
-    '1D': 'D',
-    '1d': 'D',
-    D: 'D'
+    '1D': 'D'
   };
-  return map[raw] || '15';
+  return map[parsed];
+}
+
+export function mapFreshnessToStatus(
+  freshnessRaw: string | undefined,
+  hasBars: boolean
+): FeedStatusSnapshot['status'] {
+  if (!hasBars) return 'unavailable';
+  const f = String(freshnessRaw || '').toUpperCase();
+  if (f === 'LIVE' || f === 'FRESH') return 'live';
+  if (f === 'DELAYED' || f === 'STALE') return 'delayed';
+  return 'historical';
 }
 
 export class ChartisePublicProvider implements DataProvider {
   private readonly apiBase: string;
   private readonly onStatus?: (status: FeedStatusSnapshot) => void;
   private symbolsCache: ChartisePublicSymbolMeta[] | null = null;
-  private seriesRequests = new Map<string, { controller: AbortController; gen: number }>();
+  private inFlightRequests = new Map<string, Promise<OHLCV[]>>();
   private statusBySeries = new Map<string, FeedStatusSnapshot>();
-  private globalGen = 0;
 
   constructor(options: {
     apiBase: string;
@@ -119,7 +144,9 @@ export class ChartisePublicProvider implements DataProvider {
   }
 
   public getStatus(symbol: string, timeframe: string): FeedStatusSnapshot | undefined {
-    const key = `${this.resolveAlias(symbol)}:${toChartiseTimeframe(timeframe)}`;
+    const parsedTf = parseChartiseTimeframe(timeframe);
+    if (!parsedTf) return undefined;
+    const key = `${this.resolveAlias(symbol)}:${parsedTf}`;
     return this.statusBySeries.get(key);
   }
 
@@ -160,7 +187,11 @@ export class ChartisePublicProvider implements DataProvider {
   }
 
   public resolveAlias(rawSymbol: string): string {
-    const clean = String(rawSymbol || 'XAUUSD').trim().toUpperCase().replace(/[\s/._-]+/g, '');
+    const clean = String(rawSymbol || 'XAUUSD')
+      .trim()
+      .replace(/^chartise:/i, '')
+      .toUpperCase()
+      .replace(/[\s/._-]+/g, '');
     const list = this.symbolsCache || DEFAULT_FALLBACK_SYMBOLS;
     for (const item of list) {
       if (item.symbol === clean) return item.symbol;
@@ -210,17 +241,33 @@ export class ChartisePublicProvider implements DataProvider {
 
   public async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
     const canonicalSymbol = this.resolveAlias(ticker);
-    const chartiseTf = toChartiseTimeframe(timeframe);
-    const seriesKey = `${canonicalSymbol}:${chartiseTf}`;
+    const chartiseTf = parseChartiseTimeframe(timeframe);
 
-    // Abort only an older in-flight request for the SAME symbol+timeframe (never cancel another chart cell!)
-    const prev = this.seriesRequests.get(seriesKey);
-    if (prev) {
-      prev.controller.abort();
+    if (!chartiseTf) {
+      this.emitStatus({
+        symbol: canonicalSymbol,
+        timeframe: String(timeframe),
+        status: 'unavailable',
+        sourceLabel: 'Chartise Reference Feed',
+        provider: 'chartise',
+        freshness: 'UNAVAILABLE',
+        updatedAt: Date.now(),
+        message: `تایم‌فریم «${timeframe}» پشتیبانی نمی‌شود`
+      });
+      throw new DataUnavailableError(
+        { reason: 'timeframe', finest: '1', default: '15' },
+        `Timeframe ${timeframe} is not available on the public feed.`
+      );
     }
-    const controller = new AbortController();
-    const myGen = ++this.globalGen;
-    this.seriesRequests.set(seriesKey, { controller, gen: myGen });
+
+    const limit = Math.min(2000, Math.max(50, range.limit || 500));
+    const reqKey = `${canonicalSymbol}:${chartiseTf}:${limit}:${range.from ?? ''}:${range.to ?? ''}`;
+
+    // Share identical in-flight requests across concurrent cells (e.g. two XAUUSD 15m charts)
+    const existingInFlight = this.inFlightRequests.get(reqKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
 
     this.emitStatus({
       symbol: canonicalSymbol,
@@ -235,92 +282,84 @@ export class ChartisePublicProvider implements DataProvider {
     const params = new URLSearchParams({
       symbol: canonicalSymbol,
       timeframe: chartiseTf,
-      countBack: String(Math.min(2000, Math.max(50, range.limit || 500)))
+      countBack: String(limit)
     });
     if (range.from !== undefined) params.set('from', String(range.from));
     if (range.to !== undefined) params.set('to', String(range.to));
 
-    try {
-      const res = await fetch(`${this.apiBase}/api/v1/public/market-data/bars?${params.toString()}`, {
-        signal: controller.signal
-      });
-      const json = await res.json().catch(() => ({}));
+    const fetchPromise = (async (): Promise<OHLCV[]> => {
+      try {
+        const res = await fetch(`${this.apiBase}/api/v1/public/market-data/bars?${params.toString()}`);
+        const json = await res.json().catch(() => ({}));
 
-      // Ignore stale response if a newer request for THIS series was already issued
-      if (this.seriesRequests.get(seriesKey)?.gen !== myGen) {
-        return [];
-      }
+        if (!res.ok || !json?.success) {
+          this.emitStatus({
+            symbol: canonicalSymbol,
+            timeframe: chartiseTf,
+            status: 'unavailable',
+            sourceLabel: 'Chartise Reference Feed',
+            provider: json?.provider || 'chartise',
+            freshness: 'UNAVAILABLE',
+            updatedAt: Date.now(),
+            message: json?.error || `HTTP ${res.status}`
+          });
+          return [];
+        }
 
-      if (!res.ok || !json?.success) {
+        const rawBars = Array.isArray(json.bars) ? json.bars : [];
+        const ohlcv: OHLCV[] = rawBars
+          .map((b: any) => ({
+            time: Number(b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000),
+            open: Number(b.open),
+            high: Number(b.high),
+            low: Number(b.low),
+            close: Number(b.close),
+            volume: b.volume !== undefined ? Number(b.volume) : 0
+          }))
+          .filter((b: OHLCV) => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close))
+          .sort((a: OHLCV, b: OHLCV) => a.time - b.time);
+
+        const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
         this.emitStatus({
           symbol: canonicalSymbol,
           timeframe: chartiseTf,
-          status: 'unavailable',
+          status: mapFreshnessToStatus(freshness, ohlcv.length > 0),
+          sourceLabel: json.source || 'Chartise Reference Feed',
+          provider: json.provider || 'mt5',
+          freshness,
+          updatedAt: Number(json.updatedAt || Date.now()),
+          message: json.warning || null
+        });
+
+        return ohlcv;
+      } catch (err: any) {
+        this.emitStatus({
+          symbol: canonicalSymbol,
+          timeframe: chartiseTf,
+          status: 'error',
           sourceLabel: 'Chartise Reference Feed',
-          provider: json?.provider || 'chartise',
-          freshness: 'UNAVAILABLE',
+          provider: 'chartise',
+          freshness: 'DISCONNECTED',
           updatedAt: Date.now(),
-          message: json?.error || `HTTP ${res.status}`
+          message: err?.message || 'ارتباط با سرویس داده برقرار نشد'
         });
         return [];
+      } finally {
+        this.inFlightRequests.delete(reqKey);
       }
+    })();
 
-      const rawBars = Array.isArray(json.bars) ? json.bars : [];
-      const ohlcv: OHLCV[] = rawBars
-        .map((b: any) => ({
-          time: Number(b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000),
-          open: Number(b.open),
-          high: Number(b.high),
-          low: Number(b.low),
-          close: Number(b.close),
-          volume: b.volume !== undefined ? Number(b.volume) : 0
-        }))
-        .filter((b: OHLCV) => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close))
-        .sort((a: OHLCV, b: OHLCV) => a.time - b.time);
-
-      const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
-      const mappedStatus: FeedStatusSnapshot['status'] =
-        ohlcv.length === 0
-          ? 'unavailable'
-          : freshness === 'LIVE' || freshness === 'FRESH'
-            ? 'live'
-            : freshness === 'DELAYED' || freshness === 'STALE'
-              ? 'delayed'
-              : 'historical';
-
-      this.emitStatus({
-        symbol: canonicalSymbol,
-        timeframe: chartiseTf,
-        status: mappedStatus,
-        sourceLabel: json.source || 'Chartise Reference Feed',
-        provider: json.provider || 'mt5',
-        freshness,
-        updatedAt: Number(json.updatedAt || Date.now()),
-        message: json.warning || null
-      });
-
-      return ohlcv;
-    } catch (err: any) {
-      if (err?.name === 'AbortError' || this.seriesRequests.get(seriesKey)?.gen !== myGen) {
-        return [];
-      }
-      this.emitStatus({
-        symbol: canonicalSymbol,
-        timeframe: chartiseTf,
-        status: 'error',
-        sourceLabel: 'Chartise Reference Feed',
-        provider: 'chartise',
-        freshness: 'DISCONNECTED',
-        updatedAt: Date.now(),
-        message: err?.message || 'ارتباط با سرویس داده برقرار نشد'
-      });
-      return [];
-    }
+    this.inFlightRequests.set(reqKey, fetchPromise);
+    return fetchPromise;
   }
 
   public subscribe(ticker: string, timeframe: string, onBar: (bar: OHLCV) => void): Unsubscribe {
     const canonicalSymbol = this.resolveAlias(ticker);
-    const chartiseTf = toChartiseTimeframe(timeframe);
+    const chartiseTf = parseChartiseTimeframe(timeframe);
+    if (!chartiseTf) {
+      return () => {};
+    }
+
     let stopped = false;
 
     const pollLatest = async () => {
@@ -343,13 +382,14 @@ export class ChartisePublicProvider implements DataProvider {
         };
         if (Number.isFinite(bar.time) && Number.isFinite(bar.close)) {
           onBar(bar);
+          const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
           this.emitStatus({
             symbol: canonicalSymbol,
             timeframe: chartiseTf,
-            status: String(json.freshness || '').toUpperCase() === 'LIVE' ? 'live' : 'historical',
+            status: mapFreshnessToStatus(freshness, true),
             sourceLabel: json.source || 'Chartise Reference Feed',
             provider: json.provider || 'mt5',
-            freshness: String(json.freshness || 'LIVE'),
+            freshness,
             updatedAt: Number(json.updatedAt || Date.now())
           });
         }

@@ -270,15 +270,19 @@ export class ChartisePublicProvider implements DataProvider {
       return existingInFlight;
     }
 
-    this.emitStatus({
-      symbol: canonicalSymbol,
-      timeframe: chartiseTf,
-      status: 'loading',
-      sourceLabel: 'Chartise Reference Feed',
-      provider: 'chartise',
-      freshness: 'LOADING',
-      updatedAt: null
-    });
+    const isBackfillChunk = range.to !== undefined;
+    const seriesKey = `${canonicalSymbol}:${chartiseTf}`;
+    if (!isBackfillChunk) {
+      this.emitStatus({
+        symbol: canonicalSymbol,
+        timeframe: chartiseTf,
+        status: 'loading',
+        sourceLabel: 'Chartise Reference Feed',
+        provider: 'chartise',
+        freshness: 'LOADING',
+        updatedAt: null
+      });
+    }
 
     const params = new URLSearchParams({
       symbol: canonicalSymbol,
@@ -294,16 +298,18 @@ export class ChartisePublicProvider implements DataProvider {
         const json = await res.json().catch(() => ({}));
 
         if (!res.ok || !json?.success) {
-          this.emitStatus({
-            symbol: canonicalSymbol,
-            timeframe: chartiseTf,
-            status: 'unavailable',
-            sourceLabel: 'Chartise Reference Feed',
-            provider: json?.provider || 'chartise',
-            freshness: 'UNAVAILABLE',
-            updatedAt: Date.now(),
-            message: json?.error || `HTTP ${res.status}`
-          });
+          if (!isBackfillChunk || !this.statusBySeries.has(seriesKey)) {
+            this.emitStatus({
+              symbol: canonicalSymbol,
+              timeframe: chartiseTf,
+              status: 'unavailable',
+              sourceLabel: 'Chartise Reference Feed',
+              provider: json?.provider || 'chartise',
+              freshness: 'UNAVAILABLE',
+              updatedAt: Date.now(),
+              message: json?.error || `HTTP ${res.status}`
+            });
+          }
           return [];
         }
 
@@ -321,32 +327,40 @@ export class ChartisePublicProvider implements DataProvider {
           .sort((a: OHLCV, b: OHLCV) => a.time - b.time);
 
         const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
-        if (ohlcv.length > 0) {
-          this.lastBarBySeries.set(`${canonicalSymbol}:${chartiseTf}`, { ...ohlcv[ohlcv.length - 1]! });
+        if (ohlcv.length > 0 && !isBackfillChunk) {
+          const newest = ohlcv[ohlcv.length - 1]!;
+          const existing = this.lastBarBySeries.get(seriesKey);
+          if (!existing || newest.time >= existing.time) {
+            this.lastBarBySeries.set(seriesKey, { ...newest });
+          }
         }
-        this.emitStatus({
-          symbol: canonicalSymbol,
-          timeframe: chartiseTf,
-          status: mapFreshnessToStatus(freshness, ohlcv.length > 0),
-          sourceLabel: json.source || 'Chartise Reference Feed',
-          provider: json.provider || 'mt5',
-          freshness,
-          updatedAt: Number(json.updatedAt || Date.now()),
-          message: json.warning || null
-        });
+        if (!isBackfillChunk || !this.statusBySeries.has(seriesKey)) {
+          this.emitStatus({
+            symbol: canonicalSymbol,
+            timeframe: chartiseTf,
+            status: mapFreshnessToStatus(freshness, ohlcv.length > 0),
+            sourceLabel: json.source || 'Chartise Reference Feed',
+            provider: json.provider || 'mt5',
+            freshness,
+            updatedAt: Number(json.updatedAt || Date.now()),
+            message: json.warning || null
+          });
+        }
 
         return ohlcv;
       } catch (err: any) {
-        this.emitStatus({
-          symbol: canonicalSymbol,
-          timeframe: chartiseTf,
-          status: 'error',
-          sourceLabel: 'Chartise Reference Feed',
-          provider: 'chartise',
-          freshness: 'DISCONNECTED',
-          updatedAt: Date.now(),
-          message: err?.message || 'ارتباط با سرویس داده برقرار نشد'
-        });
+        if (!isBackfillChunk || !this.statusBySeries.has(seriesKey)) {
+          this.emitStatus({
+            symbol: canonicalSymbol,
+            timeframe: chartiseTf,
+            status: 'error',
+            sourceLabel: 'Chartise Reference Feed',
+            provider: 'chartise',
+            freshness: 'DISCONNECTED',
+            updatedAt: Date.now(),
+            message: err?.message || 'ارتباط با سرویس داده برقرار نشد'
+          });
+        }
         return [];
       } finally {
         this.inFlightRequests.delete(reqKey);

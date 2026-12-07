@@ -294,6 +294,7 @@ async function bootstrap() {
     layout: '1',
     symbol: initialSymbol,
     timeframe: initialTimeframe,
+    bars: 20000,
     timeframes: ['1', '5', '15', '30', '60', '240', 'D'],
     live: true,
     theme: 'dark',

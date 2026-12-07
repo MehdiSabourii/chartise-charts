@@ -106,8 +106,9 @@ export class ChartisePublicProvider implements DataProvider {
   private readonly apiBase: string;
   private readonly onStatus?: (status: FeedStatusSnapshot) => void;
   private symbolsCache: ChartisePublicSymbolMeta[] | null = null;
-  private activeAbortController: AbortController | null = null;
-  private requestGeneration = 0;
+  private seriesRequests = new Map<string, { controller: AbortController; gen: number }>();
+  private statusBySeries = new Map<string, FeedStatusSnapshot>();
+  private globalGen = 0;
 
   constructor(options: {
     apiBase: string;
@@ -115,6 +116,17 @@ export class ChartisePublicProvider implements DataProvider {
   }) {
     this.apiBase = options.apiBase.replace(/\/+$/, '');
     this.onStatus = options.onStatus;
+  }
+
+  public getStatus(symbol: string, timeframe: string): FeedStatusSnapshot | undefined {
+    const key = `${this.resolveAlias(symbol)}:${toChartiseTimeframe(timeframe)}`;
+    return this.statusBySeries.get(key);
+  }
+
+  private emitStatus(snap: FeedStatusSnapshot): void {
+    const key = `${snap.symbol}:${snap.timeframe}`;
+    this.statusBySeries.set(key, snap);
+    this.onStatus?.(snap);
   }
 
   public info(): ProviderInfo {
@@ -199,16 +211,18 @@ export class ChartisePublicProvider implements DataProvider {
   public async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
     const canonicalSymbol = this.resolveAlias(ticker);
     const chartiseTf = toChartiseTimeframe(timeframe);
+    const seriesKey = `${canonicalSymbol}:${chartiseTf}`;
 
-    // Abort any in-flight bars request when user switches symbol/timeframe rapidly
-    if (this.activeAbortController) {
-      this.activeAbortController.abort();
+    // Abort only an older in-flight request for the SAME symbol+timeframe (never cancel another chart cell!)
+    const prev = this.seriesRequests.get(seriesKey);
+    if (prev) {
+      prev.controller.abort();
     }
     const controller = new AbortController();
-    this.activeAbortController = controller;
-    const myGen = ++this.requestGeneration;
+    const myGen = ++this.globalGen;
+    this.seriesRequests.set(seriesKey, { controller, gen: myGen });
 
-    this.onStatus?.({
+    this.emitStatus({
       symbol: canonicalSymbol,
       timeframe: chartiseTf,
       status: 'loading',
@@ -232,13 +246,13 @@ export class ChartisePublicProvider implements DataProvider {
       });
       const json = await res.json().catch(() => ({}));
 
-      // Ignore stale response if a newer request was already issued
-      if (myGen !== this.requestGeneration) {
+      // Ignore stale response if a newer request for THIS series was already issued
+      if (this.seriesRequests.get(seriesKey)?.gen !== myGen) {
         return [];
       }
 
       if (!res.ok || !json?.success) {
-        this.onStatus?.({
+        this.emitStatus({
           symbol: canonicalSymbol,
           timeframe: chartiseTf,
           status: 'unavailable',
@@ -274,7 +288,7 @@ export class ChartisePublicProvider implements DataProvider {
               ? 'delayed'
               : 'historical';
 
-      this.onStatus?.({
+      this.emitStatus({
         symbol: canonicalSymbol,
         timeframe: chartiseTf,
         status: mappedStatus,
@@ -287,10 +301,10 @@ export class ChartisePublicProvider implements DataProvider {
 
       return ohlcv;
     } catch (err: any) {
-      if (err?.name === 'AbortError' || myGen !== this.requestGeneration) {
+      if (err?.name === 'AbortError' || this.seriesRequests.get(seriesKey)?.gen !== myGen) {
         return [];
       }
-      this.onStatus?.({
+      this.emitStatus({
         symbol: canonicalSymbol,
         timeframe: chartiseTf,
         status: 'error',
@@ -329,7 +343,7 @@ export class ChartisePublicProvider implements DataProvider {
         };
         if (Number.isFinite(bar.time) && Number.isFinite(bar.close)) {
           onBar(bar);
-          this.onStatus?.({
+          this.emitStatus({
             symbol: canonicalSymbol,
             timeframe: chartiseTf,
             status: String(json.freshness || '').toUpperCase() === 'LIVE' ? 'live' : 'historical',

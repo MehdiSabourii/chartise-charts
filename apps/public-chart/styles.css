@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
-  --bg: #080b11;
-  --bar: #0c1017;
+  --bg: #151619;
+  --bar: #151619;
   --border: rgba(255, 255, 255, 0.08);
   --text: #e2e8f0;
   --muted: #94a3b8;
@@ -32,9 +32,9 @@ body {
 }
 
 #chartise-topbar {
-  height: 40px;
-  min-height: 40px;
-  padding: 0 12px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
   background: var(--bar);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -173,7 +173,8 @@ body {
 
 @media (max-width: 640px) {
   .feed-meta {
-    display: none;
+    max-width: 128px;
+    font-size: 10px;
   }
   #chartise-footer #attribution-note {
     display: none;

@@ -58,9 +58,16 @@ async function bootstrap() {
   }
 
   const storage = createChartiseGuestStorage();
+  let getActiveSeries = (): { symbol: string; timeframe: string } | null => null;
+
   const provider = new ChartisePublicProvider({
     apiBase: getApiBase(),
-    onStatus: updateFeedBanner
+    onStatus: (snap) => {
+      const active = getActiveSeries();
+      if (!active || (snap.symbol === active.symbol && snap.timeframe === active.timeframe)) {
+        updateFeedBanner(snap);
+      }
+    }
   });
 
   // Load central Chartise symbol catalog before mounting workspace
@@ -94,7 +101,6 @@ async function bootstrap() {
     autofocus: true,
     persist: PERSIST_KEY,
     storage,
-    settings: { hidden: ['advanced'] },
     providers: {
       chartise: () => provider
     },
@@ -110,6 +116,15 @@ async function bootstrap() {
     } catch {
       return ws.cells()[0];
     }
+  };
+
+  getActiveSeries = () => {
+    const cell = getActiveCell();
+    if (!cell) return null;
+    return {
+      symbol: provider.resolveAlias(cell.symbol || initialSymbol),
+      timeframe: toChartiseTimeframe(cell.timeframe || initialTimeframe)
+    };
   };
 
   // Enforce explicit URL symbol/timeframe on the active cell after workspace restores persisted state
@@ -155,19 +170,26 @@ async function bootstrap() {
     });
   }
 
-  const syncShareLink = () => {
+  const syncActiveCellContext = () => {
     if (fullscreenBtn && isEmbed) {
       fullscreenBtn.href = buildShareUrl();
+    }
+    const active = getActiveSeries();
+    if (active) {
+      const cachedStatus = provider.getStatus(active.symbol, active.timeframe);
+      if (cachedStatus) {
+        updateFeedBanner(cachedStatus);
+      }
     }
   };
 
   for (const cell of ws.cells()) {
-    cell.chart.on('market:changed', syncShareLink);
+    cell.chart.on('market:changed', syncActiveCellContext);
   }
   ws.on('cell:created', ({ id }) => {
-    ws.cell(id)?.chart.on('market:changed', syncShareLink);
+    ws.cell(id)?.chart.on('market:changed', syncActiveCellContext);
   });
-  ws.on('active:changed', syncShareLink);
+  ws.on('active:changed', syncActiveCellContext);
 }
 
 void bootstrap();

@@ -201,7 +201,10 @@ function updateFeedBanner(snap: FeedStatusSnapshot, locale: UiLocale) {
           second: '2-digit'
         })
       : '';
-    meta.textContent = [snap.sourceLabel, timeText, snap.message].filter(Boolean).join(' • ');
+    meta.textContent =
+      snap.status === 'unavailable' || snap.status === 'error'
+        ? [timeText, snap.message].filter(Boolean).join(' • ')
+        : timeText;
   }
 }
 
@@ -274,15 +277,32 @@ async function bootstrap() {
     ]);
   }
 
-  if (!isSharedPreview && !explicitSymbol && !parsedExplicitTf) {
+  if (!isSharedPreview) {
     const savedRaw = localGuestStorage.get(PERSIST_KEY);
     if (savedRaw) {
       try {
         const parsed = JSON.parse(savedRaw);
-        const firstChart = parsed?.charts?.[0] || parsed?.cells?.main || parsed;
-        if (firstChart?.symbol) initialSymbol = provider.resolveAlias(String(firstChart.symbol));
-        if (firstChart?.timeframe && parseChartiseTimeframe(String(firstChart.timeframe))) {
-          initialTimeframe = toVelaTimeframe(String(firstChart.timeframe));
+        let upgraded = false;
+        const cellsToUpgrade: any[] = [];
+        if (Array.isArray(parsed?.charts)) cellsToUpgrade.push(...parsed.charts);
+        if (parsed?.cells && typeof parsed.cells === 'object') {
+          cellsToUpgrade.push(...Object.values(parsed.cells));
+        }
+        for (const cell of cellsToUpgrade) {
+          if (cell && typeof cell === 'object' && (!cell.bars || Number(cell.bars) < 50000)) {
+            cell.bars = 50000;
+            upgraded = true;
+          }
+        }
+        if (upgraded) {
+          localGuestStorage.set(PERSIST_KEY, JSON.stringify(parsed));
+        }
+        if (!explicitSymbol && !parsedExplicitTf) {
+          const firstChart = parsed?.charts?.[0] || parsed?.cells?.main || parsed;
+          if (firstChart?.symbol) initialSymbol = provider.resolveAlias(String(firstChart.symbol));
+          if (firstChart?.timeframe && parseChartiseTimeframe(String(firstChart.timeframe))) {
+            initialTimeframe = toVelaTimeframe(String(firstChart.timeframe));
+          }
         }
       } catch {
         // Ignore malformed local state
@@ -294,7 +314,7 @@ async function bootstrap() {
     layout: '1',
     symbol: initialSymbol,
     timeframe: initialTimeframe,
-    bars: 20000,
+    bars: 50000,
     timeframes: ['1', '5', '15', '30', '60', '240', 'D'],
     live: true,
     theme: 'dark',

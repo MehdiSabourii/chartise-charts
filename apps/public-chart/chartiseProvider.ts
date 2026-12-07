@@ -7,13 +7,14 @@ import type {
 } from '../../src/core/ports/DataProvider';
 import type { Unsubscribe } from '../../src/core/util/types';
 import { DataUnavailableError } from '../../src/core/data-unavailable';
+import { getSymbolIconDataUri } from './symbolIcons';
 
 export interface ChartisePublicSymbolMeta {
   symbol: string;
   displayName: string;
   displayNameFa: string;
   aliases: string[];
-  assetClass: 'metals' | 'forex' | 'crypto' | 'indices';
+  assetClass: 'metals' | 'forex' | 'crypto' | 'indices' | 'commodities' | 'stocks';
   exchange: string;
   pricescale: number;
   minmov: number;
@@ -213,6 +214,10 @@ export class ChartisePublicProvider implements DataProvider {
       market: item.assetClass,
       provider: 'chartise'
     }));
+  }
+
+  public resolveSymbolIcon(symbol: SymbolDescriptor): string | undefined {
+    return getSymbolIconDataUri(symbol);
   }
 
   public async getSymbolInfo(ticker: string): Promise<SymbolInfo | undefined> {

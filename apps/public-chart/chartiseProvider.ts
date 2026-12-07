@@ -134,6 +134,7 @@ export class ChartisePublicProvider implements DataProvider {
   private symbolsCache: ChartisePublicSymbolMeta[] | null = null;
   private inFlightRequests = new Map<string, Promise<OHLCV[]>>();
   private statusBySeries = new Map<string, FeedStatusSnapshot>();
+  private lastBarBySeries = new Map<string, OHLCV>();
 
   constructor(options: {
     apiBase: string;
@@ -320,6 +321,9 @@ export class ChartisePublicProvider implements DataProvider {
           .sort((a: OHLCV, b: OHLCV) => a.time - b.time);
 
         const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
+        if (ohlcv.length > 0) {
+          this.lastBarBySeries.set(`${canonicalSymbol}:${chartiseTf}`, { ...ohlcv[ohlcv.length - 1]! });
+        }
         this.emitStatus({
           symbol: canonicalSymbol,
           timeframe: chartiseTf,
@@ -360,9 +364,76 @@ export class ChartisePublicProvider implements DataProvider {
       return () => {};
     }
 
+    const tfMsMap: Record<CanonicalPublicTimeframe, number> = {
+      '1m': 60_000,
+      '5m': 5 * 60_000,
+      '15m': 15 * 60_000,
+      '30m': 30 * 60_000,
+      '1h': 60 * 60_000,
+      '4h': 4 * 60 * 60_000,
+      '1D': 24 * 60 * 60_000
+    };
+    const intervalMs = tfMsMap[chartiseTf];
+    const seriesKey = `${canonicalSymbol}:${chartiseTf}`;
     let stopped = false;
 
-    const pollLatest = async () => {
+    const pollLiveQuote = async () => {
+      if (stopped) return;
+      try {
+        const res = await fetch(
+          `${this.apiBase}/api/v1/public/market-data/quote?symbol=${encodeURIComponent(canonicalSymbol)}`
+        );
+        if (!res.ok || stopped) return;
+        const q = await res.json().catch(() => null);
+        if (!q?.success || stopped) return;
+
+        const price = Number(q.bid ?? q.last ?? q.ask);
+        const tsMs = Number(q.updatedAt || Date.now());
+        if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(tsMs)) return;
+
+        const bucketTime = Math.floor(tsMs / intervalMs) * intervalMs;
+        const prev = this.lastBarBySeries.get(seriesKey);
+
+        let nextBar: OHLCV;
+        if (prev && prev.time === bucketTime) {
+          nextBar = {
+            ...prev,
+            high: Math.max(prev.high, price),
+            low: Math.min(prev.low, price),
+            close: price
+          };
+        } else if (!prev || bucketTime > prev.time) {
+          nextBar = {
+            time: bucketTime,
+            open: prev ? prev.close : price,
+            high: prev ? Math.max(prev.close, price) : price,
+            low: prev ? Math.min(prev.close, price) : price,
+            close: price,
+            volume: 0
+          };
+        } else {
+          return;
+        }
+
+        this.lastBarBySeries.set(seriesKey, nextBar);
+        onBar(nextBar);
+
+        const freshness = String(q.freshness || 'LIVE').toUpperCase();
+        this.emitStatus({
+          symbol: canonicalSymbol,
+          timeframe: chartiseTf,
+          status: mapFreshnessToStatus(freshness, true),
+          sourceLabel: q.source || 'MT5 Terminal',
+          provider: q.provider || 'mt5',
+          freshness,
+          updatedAt: tsMs
+        });
+      } catch {
+        // Non-fatal background quote poll error
+      }
+    };
+
+    const pollBarsBackup = async () => {
       if (stopped) return;
       try {
         const res = await fetch(
@@ -381,27 +452,24 @@ export class ChartisePublicProvider implements DataProvider {
           volume: last.volume !== undefined ? Number(last.volume) : 0
         };
         if (Number.isFinite(bar.time) && Number.isFinite(bar.close)) {
-          onBar(bar);
-          const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
-          this.emitStatus({
-            symbol: canonicalSymbol,
-            timeframe: chartiseTf,
-            status: mapFreshnessToStatus(freshness, true),
-            sourceLabel: json.source || 'Chartise Reference Feed',
-            provider: json.provider || 'mt5',
-            freshness,
-            updatedAt: Number(json.updatedAt || Date.now())
-          });
+          const current = this.lastBarBySeries.get(seriesKey);
+          if (!current || bar.time >= current.time) {
+            this.lastBarBySeries.set(seriesKey, bar);
+            onBar(bar);
+          }
         }
       } catch {
         // Non-fatal background poll error
       }
     };
 
-    const timer = window.setInterval(pollLatest, 5000);
+    void pollLiveQuote();
+    const quoteTimer = window.setInterval(pollLiveQuote, 2000);
+    const barsTimer = window.setInterval(pollBarsBackup, 15000);
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      window.clearInterval(quoteTimer);
+      window.clearInterval(barsTimer);
     };
   }
 }

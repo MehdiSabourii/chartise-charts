@@ -108,23 +108,21 @@ async function bootstrap() {
   });
 
   // Enforce explicit URL symbol/timeframe after workspace restores persisted document
-  if (explicitSymbol || explicitTf) {
-    const mainCell = ws.cells()[0];
-    if (mainCell) {
-      if (explicitSymbol) {
-        mainCell.chart.setSymbol(initialSymbol);
-      }
-      if (explicitTf) {
-        mainCell.chart.setTimeframe(initialTimeframe);
-      }
+  const mainCell = ws.cells()[0];
+  if (mainCell && (explicitSymbol || explicitTf)) {
+    if (explicitSymbol) {
+      mainCell.setSymbol(initialSymbol);
+    }
+    if (explicitTf) {
+      mainCell.setTimeframe(initialTimeframe);
     }
   }
 
   // Keep URL query synchronized cleanly & wire Copy Link / Open Fullscreen buttons
   const buildShareUrl = () => {
-    const mainCell = ws.cells()[0];
-    const currentSym = provider.resolveAlias(mainCell?.chart.symbol?.() || initialSymbol);
-    const currentTf = toChartiseTimeframe(mainCell?.chart.timeframe?.() || initialTimeframe);
+    const activeCell = ws.cells()[0];
+    const currentSym = provider.resolveAlias(activeCell?.symbol || initialSymbol);
+    const currentTf = toChartiseTimeframe(activeCell?.timeframe || initialTimeframe);
     const url = new URL(window.location.href);
     url.searchParams.delete('embed');
     url.searchParams.set('symbol', currentSym);
@@ -153,12 +151,8 @@ async function bootstrap() {
   }
 
   // Update fullscreen link href when symbol/timeframe changes
-  const mainCell = ws.cells()[0];
   if (mainCell && fullscreenBtn) {
-    mainCell.chart.on('symbol:changed', () => {
-      fullscreenBtn.href = buildShareUrl();
-    });
-    mainCell.chart.on('timeframe:changed', () => {
+    mainCell.chart.on('market:changed', () => {
       fullscreenBtn.href = buildShareUrl();
     });
   }

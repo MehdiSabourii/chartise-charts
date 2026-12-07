@@ -1,4 +1,4 @@
-# Chartise Public Charts (`charts.chartise.com`) — Embed & Deployment Guide
+# Chartise Public Charts (`chart.chartise.com`) — Embed & Deployment Guide
 
 ## 1. Standalone Build (from `MehdiSabourii/chartise-charts`)
 ```bash
@@ -17,7 +17,7 @@ Paste this responsive embed into `chartise.com/chart` (works with both standalon
       چارت تحلیلی زنده چارتایز (طلا، فارکس و شاخص‌ها)
     </h2>
     <a
-      href="https://charts.chartise.com/?symbol=XAUUSD&tf=15m"
+      href="https://chart.chartise.com/?symbol=XAUUSD&tf=15m"
       target="_blank"
       rel="noopener noreferrer"
       style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:10px;background:#0781FE;color:#fff;font-size:13px;font-weight:700;text-decoration:none;"
@@ -28,7 +28,7 @@ Paste this responsive embed into `chartise.com/chart` (works with both standalon
 
   <div style="position:relative;width:100%;height:clamp(460px,74vh,780px);border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,0.1);background:#080b11;">
     <iframe
-      src="https://charts.chartise.com/?symbol=XAUUSD&tf=15m&embed=1"
+      src="https://chart.chartise.com/?symbol=XAUUSD&tf=15m&embed=1"
       title="چارت تحلیلی رایگان چارتایز"
       loading="lazy"
       allow="clipboard-write; fullscreen"
@@ -39,12 +39,12 @@ Paste this responsive embed into `chartise.com/chart` (works with both standalon
 ```
 
 ## 3. Direct Link Format (for Abbasi Channel & Trading Panel)
-- Gold 15m: `https://charts.chartise.com/?symbol=XAUUSD&tf=15m`
-- EUR/USD 1h: `https://charts.chartise.com/?symbol=EURUSD&tf=1h`
+- Gold 15m: `https://chart.chartise.com/?symbol=XAUUSD&tf=15m`
+- EUR/USD 1h: `https://chart.chartise.com/?symbol=EURUSD&tf=1h`
 - Explicit URL parameters (`symbol`, `tf`) always override the visitor's last saved symbol/timeframe while keeping their local drawings per symbol intact.
 
-## 4. Nginx / Reverse Proxy Headers for `charts.chartise.com`
-Serve `dist-public/` over HTTPS on `charts.chartise.com` with:
+## 4. Nginx / Reverse Proxy Headers for `chart.chartise.com`
+Serve `dist-public/` over HTTPS on `chart.chartise.com` with:
 ```nginx
 add_header Content-Security-Policy "frame-ancestors 'self' https://chartise.com https://www.chartise.com https://app.chartise.com;" always;
 add_header X-Content-Type-Options "nosniff" always;

@@ -200,7 +200,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           description.textContent = ctx.i18n.direction === 'rtl' ? item.displayNameFa : item.displayName;
           row.append(title, description);
           row.addEventListener('click', () => {
-            if (!symbols.includes(item.symbol) && symbols.length < 40) {
+            if (!symbols.includes(item.symbol) && symbols.length < 20) {
               symbols = [...symbols, item.symbol];
               safeWrite(WATCH_KEY, symbols);
               search.value = '';
@@ -585,6 +585,15 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           return;
         }
         const symbol = provider.resolveAlias(ctx.symbol);
+        if (state.positions.length + state.pending.length >= 20) {
+          status.textContent = labels(ctx, 'The paper account is limited to 20 active orders or positions.', 'حساب پیپر حداکثر ۲۰ سفارش یا موقعیت فعال دارد.');
+          return;
+        }
+        const activeSymbols = new Set([...state.positions.map((item) => item.symbol), ...state.pending.map((item) => item.symbol)]);
+        if (!activeSymbols.has(symbol) && activeSymbols.size >= 10) {
+          status.textContent = labels(ctx, 'The paper account can track up to 10 symbols at once.', 'حساب پیپر هم‌زمان حداکثر ۱۰ نماد را دنبال می‌کند.');
+          return;
+        }
         const selectedType = orderType.value as EntryType;
         const triggerPrice = Number(trigger.value);
         const slValue = Number(sl.value);
@@ -660,7 +669,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       const refreshTimer = () => {
         const open = ctx.panels.openId() === 'chartise-paper-trading';
         if (open && !timer) {
-          timer = setInterval(() => void refreshMarks(), 10_000);
+          timer = setInterval(() => void refreshMarks(), 15_000);
           void refreshMarks();
         } else if (!open && timer) {
           clearInterval(timer);

@@ -3,7 +3,6 @@ import { registerIcon, svg16 } from '../../src/core/icons';
 import {
   registerSidePanel,
   type SidePanelHandle,
-  type SidePanelHeader,
   type WidgetContext
 } from '../../src/plugin';
 import type { ChartisePublicProvider, ChartisePublicSymbolMeta } from './chartiseProvider';
@@ -260,6 +259,11 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       };
 
       search.addEventListener('input', () => void renderSuggestions());
+      const offLocale = ctx.chart.on('locale:changed', () => {
+        search.placeholder = labels(ctx, 'Search symbols', 'جستجوی نمادها');
+        void renderRows();
+        void renderSuggestions();
+      });
       const offPanels = ctx.panels.onDidChange(() => {
         if (ctx.panels.openId() === 'chartise-market-watch') {
           if (!timer) timer = setInterval(() => void refreshQuotes(), 30_000);
@@ -280,6 +284,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         destroy() {
           disposed = true;
           offPanels();
+          offLocale();
           if (timer) clearInterval(timer);
         }
       } satisfies SidePanelHandle;
@@ -348,8 +353,11 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           ? `${labels(ctx, 'Replay', 'ریپلی')}: ${state.cursorTime ? new Date(state.cursorTime).toLocaleString() : '…'} · ${state.remaining} ${labels(ctx, 'bars left', 'کندل باقی‌مانده')}`
           : labels(ctx, 'Replay is stopped', 'ریپلی متوقف است');
       };
+      let offLocale: () => void = () => {};
       const bindChart = (chart: typeof ctx.chart) => {
         offChart.forEach((off) => off());
+        offLocale();
+        offLocale = chart.on('locale:changed', renderState);
         offChart = [
           chart.on('replay:start', renderState),
           chart.on('replay:step', renderState),
@@ -379,7 +387,6 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       };
       bindChart(ctx.chart);
       const onChart = (chart: typeof ctx.chart) => bindChart(chart);
-      const offLocale = ctx.chart.on('locale:changed', renderState);
       return {
         onChart,
         onOpen: renderState,
@@ -455,6 +462,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       body.replaceChildren(root);
 
       let state = safeRead<PaperState>(PAPER_KEY, { positions: [], pending: [], history: [] });
+      if (!state || typeof state !== 'object') state = { positions: [], pending: [], history: [] };
       if (!Array.isArray(state.positions)) state.positions = [];
       if (!Array.isArray(state.pending)) state.pending = [];
       if (!Array.isArray(state.history)) state.history = [];
@@ -472,7 +480,20 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         persist();
       };
 
+      const localizeControls = () => {
+        const optionLabels = ctx.i18n.direction === 'rtl'
+          ? ['سفارش بازار', 'سفارش محدود', 'سفارش توقف']
+          : ['Market order', 'Limit order', 'Stop order'];
+        [...orderType.options].forEach((option, index) => { option.textContent = optionLabels[index] ?? option.value; });
+        trigger.placeholder = labels(ctx, 'Limit / stop price', 'قیمت سفارش محدود/توقف');
+        sl.placeholder = labels(ctx, 'Stop loss (optional)', 'حد ضرر (اختیاری)');
+        tp.placeholder = labels(ctx, 'Take profit (optional)', 'حد سود (اختیاری)');
+        submitLong.textContent = labels(ctx, 'Buy / Long', 'خرید / لانگ');
+        submitShort.textContent = labels(ctx, 'Sell / Short', 'فروش / شورت');
+      };
+
       const render = () => {
+        localizeControls();
         positions.replaceChildren();
         pending.replaceChildren();
         history.replaceChildren();
@@ -647,6 +668,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         }
       };
       const offPanels = ctx.panels.onDidChange(refreshTimer);
+      const offLocale = ctx.chart.on('locale:changed', render);
       refreshTimer();
       render();
       return {
@@ -654,6 +676,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         destroy() {
           disposed = true;
           offPanels();
+          offLocale();
           if (timer) clearInterval(timer);
         }
       } satisfies SidePanelHandle;

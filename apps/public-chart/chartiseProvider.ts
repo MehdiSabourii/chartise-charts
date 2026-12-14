@@ -33,7 +33,7 @@ export interface FeedStatusSnapshot {
   message?: string | null;
 }
 
-export const PUBLIC_TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', '1D'] as const;
+export const PUBLIC_TIMEFRAMES = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'] as const;
 export type CanonicalPublicTimeframe = (typeof PUBLIC_TIMEFRAMES)[number];
 
 const DEFAULT_FALLBACK_SYMBOLS: ChartisePublicSymbolMeta[] = [
@@ -74,6 +74,9 @@ export function parseChartiseTimeframe(tf: string | null | undefined): Canonical
     '1': '1m',
     '1m': '1m',
     M1: '1m',
+    '3': '3m',
+    '3m': '3m',
+    M3: '3m',
     '5': '5m',
     '5m': '5m',
     M5: '5m',
@@ -87,6 +90,10 @@ export function parseChartiseTimeframe(tf: string | null | undefined): Canonical
     '1h': '1h',
     '1H': '1h',
     H1: '1h',
+    '120': '2h',
+    '2h': '2h',
+    '2H': '2h',
+    H2: '2h',
     '240': '4h',
     '4h': '4h',
     '4H': '4h',
@@ -94,7 +101,15 @@ export function parseChartiseTimeframe(tf: string | null | undefined): Canonical
     D: '1D',
     '1D': '1D',
     '1d': '1D',
-    D1: '1D'
+    D1: '1D',
+    W: '1W',
+    '1W': '1W',
+    '1w': '1W',
+    W1: '1W',
+    M: '1M',
+    '1M': '1M',
+    MN1: '1M',
+    MN: '1M'
   };
   return map[raw] || map[raw.toUpperCase()] || null;
 }
@@ -108,12 +123,16 @@ export function toVelaTimeframe(chartiseTf: string): string {
   if (!parsed) return '15';
   const map: Record<CanonicalPublicTimeframe, string> = {
     '1m': '1',
+    '3m': '3',
     '5m': '5',
     '15m': '15',
     '30m': '30',
     '1h': '60',
+    '2h': '120',
     '4h': '240',
-    '1D': 'D'
+    '1D': 'D',
+    '1W': 'W',
+    '1M': '1M'
   };
   return map[parsed];
 }
@@ -163,7 +182,7 @@ export class ChartisePublicProvider implements DataProvider {
       name: 'chartise',
       displayName: 'Chartise Market Data',
       requiresApiKey: false,
-      supportedTimeframes: ['1', '5', '15', '30', '60', '240', 'D'],
+      supportedTimeframes: ['1', '3', '5', '15', '30', '60', '120', '240', 'D', 'W', '1M'],
       capabilities: {
         enumerate: true,
         stream: true,
@@ -385,12 +404,16 @@ export class ChartisePublicProvider implements DataProvider {
 
     const tfMsMap: Record<CanonicalPublicTimeframe, number> = {
       '1m': 60_000,
+      '3m': 3 * 60_000,
       '5m': 5 * 60_000,
       '15m': 15 * 60_000,
       '30m': 30 * 60_000,
       '1h': 60 * 60_000,
+      '2h': 2 * 60 * 60_000,
       '4h': 4 * 60 * 60_000,
-      '1D': 24 * 60 * 60_000
+      '1D': 24 * 60 * 60_000,
+      '1W': 7 * 24 * 60 * 60_000,
+      '1M': 30 * 24 * 60 * 60_000
     };
     const intervalMs = tfMsMap[chartiseTf];
     const seriesKey = `${canonicalSymbol}:${chartiseTf}`;
@@ -410,7 +433,10 @@ export class ChartisePublicProvider implements DataProvider {
         const tsMs = Number(q.updatedAt || Date.now());
         if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(tsMs)) return;
 
-        const bucketTime = Math.floor(tsMs / intervalMs) * intervalMs;
+        const bucketTime =
+          chartiseTf === '1M'
+            ? Date.UTC(new Date(tsMs).getUTCFullYear(), new Date(tsMs).getUTCMonth(), 1)
+            : Math.floor(tsMs / intervalMs) * intervalMs;
         const prev = this.lastBarBySeries.get(seriesKey);
 
         let nextBar: OHLCV;

@@ -257,7 +257,7 @@ async function bootstrap() {
   });
 
   await provider.loadCatalog();
-  registerChartisePublicPanels(provider, getApiBase());
+  registerChartisePublicPanels(provider);
 
   let initialSymbol = explicitSymbol ? provider.resolveAlias(explicitSymbol) : 'XAUUSD';
   let initialTimeframe = parsedExplicitTf ? toVelaTimeframe(parsedExplicitTf) : '15';
@@ -481,10 +481,10 @@ async function bootstrap() {
       const label = isLog
         ? (currentLocale === 'fa' ? 'مقیاس: لگاریتمی' : 'Scale: Logarithmic')
         : scaleMode === 'percent'
-          ? (currentLocale === 'fa' ? 'مقیاس: درصدی' : 'Scale: Percent')
+          ? (currentLocale === 'fa' ? 'مقیاس: درصدی' : 'Scale: Percentage')
           : scaleMode === 'indexed'
             ? (currentLocale === 'fa' ? 'مقیاس: شاخص ۱۰۰' : 'Scale: Indexed to 100')
-            : (currentLocale === 'fa' ? 'مقیاس: عادی' : 'Scale: Regular');
+            : (currentLocale === 'fa' ? 'مقیاس: خطی' : 'Scale: Linear');
       scaleEl.textContent = label;
     }
     const active = getActiveSeries();
@@ -507,6 +507,42 @@ async function bootstrap() {
     if (cell) bindActiveCellContext(cell);
   });
   ws.on('cell:active', syncActiveCellContext);
+  const scaleBtn = document.getElementById('chartise-scale-mode');
+  scaleBtn?.addEventListener('click', () => {
+    const activeCell = getActiveCell();
+    if (!activeCell) return;
+    const renderer = activeCell.chart.renderer;
+    const mode = String(renderer.get('scaleMode') || 'price');
+    const isLog = Boolean(renderer.get('logScale'));
+
+    if (!isLog && mode === 'price') {
+      const active = getActiveSeries();
+      const hasNonPositive = active
+        ? provider.hasNonPositiveBars(active.symbol, active.timeframe)
+        : false;
+      if (hasNonPositive) {
+        ws.context().toast(
+          currentLocale === 'fa'
+            ? 'مقیاس لگاریتمی فقط برای قیمت‌های مثبت معتبر است.'
+            : 'Logarithmic scale requires positive prices.',
+          'warning'
+        );
+        renderer.set('logScale', false);
+        renderer.set('scaleMode', 'percent');
+      } else {
+        renderer.set('scaleMode', 'price');
+        renderer.set('logScale', true);
+      }
+    } else if (isLog) {
+      renderer.set('logScale', false);
+      renderer.set('scaleMode', 'percent');
+    } else {
+      renderer.set('logScale', false);
+      renderer.set('scaleMode', 'price');
+    }
+    syncActiveCellContext();
+  });
+
   syncActiveCellContext();
 }
 

@@ -24,15 +24,21 @@ describe('ChartisePublicProvider', () => {
     expect(parseChartiseTimeframe('60')).toBe('1h');
     expect(parseChartiseTimeframe('240')).toBe('4h');
     expect(parseChartiseTimeframe('D')).toBe('1D');
-    expect(parseChartiseTimeframe('1W')).toBeNull();
-    expect(parseChartiseTimeframe('1M')).toBeNull();
+    expect(parseChartiseTimeframe('1W')).toBe('1W');
+    expect(parseChartiseTimeframe('1M')).toBe('1M');
+    expect(parseChartiseTimeframe('3m')).toBe('3m');
+    expect(parseChartiseTimeframe('2h')).toBe('2h');
+    expect(parseChartiseTimeframe('7m')).toBeNull();
+    expect(parseChartiseTimeframe('2D')).toBeNull();
 
     expect(toChartiseTimeframe('15')).toBe('15m');
     expect(toVelaTimeframe('1h')).toBe('60');
     expect(toVelaTimeframe('1D')).toBe('D');
+    expect(toVelaTimeframe('1W')).toBe('W');
+    expect(toVelaTimeframe('1M')).toBe('1M');
 
     const provider = new ChartisePublicProvider({ apiBase: 'https://app.chartise.com' });
-    await expect(provider.getBars('XAUUSD', '1W', { limit: 100 })).rejects.toSatisfy(isDataUnavailableError);
+    await expect(provider.getBars('XAUUSD', '7m', { limit: 100 })).rejects.toSatisfy(isDataUnavailableError);
   });
 
   it('maps freshness consistently across initial load and periodic updates', () => {

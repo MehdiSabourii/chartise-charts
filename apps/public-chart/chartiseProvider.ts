@@ -8,6 +8,11 @@ import type {
 import type { Unsubscribe } from '../../src/core/util/types';
 import { DataUnavailableError } from '../../src/core/data-unavailable';
 import { getSymbolIconDataUri } from './symbolIcons';
+import {
+  aggregateOhlcvBars,
+  getAggregationSpec,
+  type AggregatableTimeframe
+} from './ohlcvAggregation';
 
 export interface ChartisePublicSymbolMeta {
   symbol: string;
@@ -152,9 +157,12 @@ export class ChartisePublicProvider implements DataProvider {
   private readonly apiBase: string;
   private readonly onStatus?: (status: FeedStatusSnapshot) => void;
   private symbolsCache: ChartisePublicSymbolMeta[] | null = null;
+  private catalogFromApi = false;
+  private quoteCache = new Map<string, { at: number; value: { price: number; updatedAt: number; source: 'quote' | 'bar-close'; freshness: string } | null }>();
   private inFlightRequests = new Map<string, Promise<OHLCV[]>>();
   private statusBySeries = new Map<string, FeedStatusSnapshot>();
   private lastBarBySeries = new Map<string, OHLCV>();
+  private nonPositiveSeries = new Set<string>();
 
   constructor(options: {
     apiBase: string;
@@ -162,6 +170,12 @@ export class ChartisePublicProvider implements DataProvider {
   }) {
     this.apiBase = options.apiBase.replace(/\/+$/, '');
     this.onStatus = options.onStatus;
+  }
+
+  public hasNonPositiveBars(symbol: string, timeframe: string): boolean {
+    const parsedTf = parseChartiseTimeframe(timeframe);
+    if (!parsedTf) return false;
+    return this.nonPositiveSeries.has(`${this.resolveAlias(symbol)}:${parsedTf}`);
   }
 
   public getStatus(symbol: string, timeframe: string): FeedStatusSnapshot | undefined {
@@ -198,7 +212,7 @@ export class ChartisePublicProvider implements DataProvider {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (json?.success && Array.isArray(json.items) && json.items.length > 0) {
-        this.symbolsCache = json.items;
+        this.symbolsCache = json.items; this.catalogFromApi = true;
         return this.symbolsCache!;
       }
     } catch {
@@ -224,11 +238,87 @@ export class ChartisePublicProvider implements DataProvider {
     return clean || 'XAUUSD';
   }
 
+  public isCatalogFromApi(): boolean { return this.catalogFromApi; }
+
+  public getSymbolMeta(symbol: string): ChartisePublicSymbolMeta | undefined {
+    const canonical = this.resolveAlias(symbol);
+    const list = this.symbolsCache || DEFAULT_FALLBACK_SYMBOLS;
+    return list.find((s) => s.symbol === canonical);
+  }
+
+  public async getReferenceQuote(
+    rawSymbol: string,
+    maxAgeMs = 4_000,
+    signal?: AbortSignal
+  ): Promise<{ price: number; updatedAt: number; source: 'quote' | 'bar-close'; freshness: string } | null> {
+    const symbol = this.resolveAlias(rawSymbol);
+    const cached = this.quoteCache.get(symbol);
+    if (cached && maxAgeMs > 0 && Date.now() - cached.at < maxAgeMs) {
+      return cached.value;
+    }
+
+    try {
+      const res = await fetch(
+        `${this.apiBase}/api/v1/public/market-data/quote?symbol=${encodeURIComponent(symbol)}`,
+        { signal }
+      );
+      if (res.ok) {
+        const q = await res.json().catch(() => null);
+        const price = Number(q?.bid ?? q?.last ?? q?.ask);
+        if (q?.success && Number.isFinite(price) && price > 0) {
+          const value = {
+            price,
+            updatedAt: Number(q.updatedAt || Date.now()),
+            source: 'quote' as const,
+            freshness: String(q.freshness || 'LIVE').toUpperCase()
+          };
+          this.quoteCache.set(symbol, { at: Date.now(), value });
+          return value;
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return null;
+    }
+
+    // Fallback to latest real bar close when live quote endpoint is unavailable (e.g. 404)
+    for (const tf of ['1m', '15m'] as const) {
+      try {
+        const res = await fetch(
+          `${this.apiBase}/api/v1/public/market-data/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${tf}&countBack=2`,
+          { signal }
+        );
+        if (!res.ok) continue;
+        const json = await res.json().catch(() => null);
+        const bars = Array.isArray(json?.bars) ? json.bars : [];
+        if (bars.length > 0) {
+          const last = bars[bars.length - 1];
+          const close = Number(last?.close);
+          const ts = Number(last?.timestamp > 1e12 ? last.timestamp : last?.timestamp * 1000);
+          if (Number.isFinite(close) && close > 0) {
+            const value = {
+              price: close,
+              updatedAt: Number.isFinite(ts) ? ts : Date.now(),
+              source: 'bar-close' as const,
+              freshness: String(json?.freshness || 'DELAYED').toUpperCase()
+            };
+            this.quoteCache.set(symbol, { at: Date.now(), value });
+            return value;
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return null;
+      }
+    }
+
+    this.quoteCache.set(symbol, { at: Date.now(), value: null });
+    return null;
+  }
+
   public async listSymbols(): Promise<SymbolDescriptor[]> {
     const catalog = await this.loadCatalog();
     return catalog.map((item) => ({
       ticker: item.symbol,
-      description: `${item.displayName} — ${item.displayNameFa}`,
+      description: `${item.displayName} — ${item.displayNameFa}${item.aliases?.length ? ` · ${item.aliases.slice(0, 4).join(', ')}` : ''}`,
       type: item.assetClass,
       market: item.assetClass,
       provider: 'chartise'
@@ -318,8 +408,27 @@ export class ChartisePublicProvider implements DataProvider {
 
     const fetchPromise = (async (): Promise<OHLCV[]> => {
       try {
-        const res = await fetch(`${this.apiBase}/api/v1/public/market-data/bars?${params.toString()}`);
-        const json = await res.json().catch(() => ({}));
+        let res = await fetch(`${this.apiBase}/api/v1/public/market-data/bars?${params.toString()}`);
+        let json = await res.json().catch(() => ({}));
+        let aggregatedFromBase = false;
+        const aggSpec = getAggregationSpec(chartiseTf);
+        if (
+          (!res.ok || !json?.success) &&
+          aggSpec &&
+          (res.status === 400 || json?.error === 'UNSUPPORTED_TIMEFRAME')
+        ) {
+          const baseParams = new URLSearchParams({
+            symbol: canonicalSymbol,
+            timeframe: aggSpec.baseTf,
+            countBack: String(Math.min(2000, limit * aggSpec.multiplier))
+          });
+          if (range.from !== undefined) baseParams.set('from', String(range.from));
+          if (range.to !== undefined) baseParams.set('to', String(range.to));
+          res = await fetch(`${this.apiBase}/api/v1/public/market-data/bars?${baseParams.toString()}`);
+          json = await res.json().catch(() => ({}));
+          aggregatedFromBase = true;
+        }
+
 
         if (!res.ok || !json?.success) {
           if (!isBackfillChunk || !this.statusBySeries.has(seriesKey)) {
@@ -338,7 +447,7 @@ export class ChartisePublicProvider implements DataProvider {
         }
 
         const rawBars = Array.isArray(json.bars) ? json.bars : [];
-        const ohlcv: OHLCV[] = rawBars
+        const rawOhlcv: OHLCV[] = rawBars
           .map((b: any) => ({
             time: Number(b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000),
             open: Number(b.open),
@@ -350,7 +459,14 @@ export class ChartisePublicProvider implements DataProvider {
           .filter((b: OHLCV) => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close))
           .sort((a: OHLCV, b: OHLCV) => a.time - b.time);
 
+        const ohlcv: OHLCV[] = aggregatedFromBase ? aggregateOhlcvBars(rawOhlcv, chartiseTf as AggregatableTimeframe) : rawOhlcv;
+
         const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
+        if (ohlcv.some((b) => b.low <= 0 || b.open <= 0 || b.close <= 0)) {
+          this.nonPositiveSeries.add(seriesKey);
+        } else if (!isBackfillChunk) {
+          this.nonPositiveSeries.delete(seriesKey);
+        }
         if (ohlcv.length > 0 && !isBackfillChunk) {
           const newest = ohlcv[ohlcv.length - 1]!;
           const existing = this.lastBarBySeries.get(seriesKey);

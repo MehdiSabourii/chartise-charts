@@ -2578,6 +2578,7 @@ export interface VelaCoreMessageCatalog {
     'widget.symbolPicker.tab.etfs': string;
     'widget.symbolPicker.tab.forex': string;
     'widget.symbolPicker.tab.futures': string;
+    'widget.symbolPicker.tab.indices': string;
     'widget.symbolPicker.tab.stocks': string;
     'widget.symbolPicker.title': string;
     'widget.timeframe.days': string;

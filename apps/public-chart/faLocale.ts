@@ -14,6 +14,7 @@ export function registerChartiseFaLocale(): void {
       'chartise.marketWatch.title': 'دیده‌بان بازار',
       'chartise.replay.title': 'ترید ریپلی',
       'chartise.paper.title': 'پیپر تریدینگ',
+      'chartise.backtest.title': 'بکتست',
       'widget.topbar.compare': 'مقایسه',
       'widget.topbar.layout': 'چیدمان',
       'widget.topbar.alerts': 'هشدارها',

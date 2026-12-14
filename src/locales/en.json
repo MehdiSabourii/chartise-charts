@@ -2574,6 +2574,7 @@
     "widget.symbolPicker.tab.etfs": "ETFs",
     "widget.symbolPicker.tab.forex": "Forex",
     "widget.symbolPicker.tab.futures": "Futures",
+    "widget.symbolPicker.tab.indices": "Indices",
     "widget.symbolPicker.tab.stocks": "Stocks",
     "widget.symbolPicker.title": "Symbol Search",
     "widget.timeframe.days": "{count, plural, one {{n} day} other {{n} days}}",

@@ -252,11 +252,12 @@ const TEXT = {
     showContracts: msg('widget.symbolPicker.showContracts', 'Show contracts'),
 };
 
-type SymbolTab = 'all' | 'stocks' | 'etfs' | 'crypto' | 'futures' | 'forex' | 'commodities';
+type SymbolTab = 'all' | 'indices' | 'stocks' | 'etfs' | 'crypto' | 'futures' | 'forex' | 'commodities';
 
 /** The type tabs, keyed by id; the label is display text only. */
 const TABS: ReadonlyArray<{ id: SymbolTab; label: MessageDescriptor }> = [
     { id: 'all', label: msg('widget.symbolPicker.tab.all', 'All') },
+    { id: 'indices', label: msg('widget.symbolPicker.tab.indices', 'Indices') },
     { id: 'stocks', label: msg('widget.symbolPicker.tab.stocks', 'Stocks') },
     { id: 'etfs', label: msg('widget.symbolPicker.tab.etfs', 'ETFs') },
     { id: 'crypto', label: msg('widget.symbolPicker.tab.crypto', 'Crypto') },
@@ -267,6 +268,7 @@ const TABS: ReadonlyArray<{ id: SymbolTab; label: MessageDescriptor }> = [
 
 /** The descriptor types each tab lists (crypto adds perpetual futures, below). */
 const TAB_TYPES: Readonly<Record<Exclude<SymbolTab, 'all'>, readonly string[]>> = {
+    indices: ['indices', 'index'],
     crypto: ['crypto'],
     stocks: ['stock'],
     etfs: ['etf'],

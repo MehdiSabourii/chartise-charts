@@ -6,6 +6,11 @@ export function registerChartiseFaLocale(): void {
     direction: 'rtl',
     messages: {
       'widget.topbar.indicators': 'اندیکاتورها',
+      'widget.symbolPicker.tab.indices': 'شاخص‌ها',
+      'chartise.action.language': 'تغییر زبان',
+      'chartise.action.copyLink': 'کپی لینک نماد',
+      'chartise.action.shareAnalysis': 'اشتراک تحلیل',
+      'chartise.action.fullscreen': 'نمایش تمام‌صفحه',
       'widget.topbar.compare': 'مقایسه',
       'widget.topbar.layout': 'چیدمان',
       'widget.topbar.alerts': 'هشدارها',

@@ -13,6 +13,7 @@ import { registerChartiseFaLocale } from './faLocale';
 import { registerWidgetAction, type WidgetContext } from '../../src/plugin';
 import { registerIcon, svg16 } from '../../src/core/icons';
 import { msg } from '../../src/core/i18n/message';
+import { registerChartisePublicPanels } from './extensions';
 
 const PERSIST_KEY = 'chartise-public-v1';
 const LANG_KEY = 'chartise-charts:lang';
@@ -256,6 +257,7 @@ async function bootstrap() {
   });
 
   await provider.loadCatalog();
+  registerChartisePublicPanels(provider, getApiBase());
 
   let initialSymbol = explicitSymbol ? provider.resolveAlias(explicitSymbol) : 'XAUUSD';
   let initialTimeframe = parsedExplicitTf ? toVelaTimeframe(parsedExplicitTf) : '15';
@@ -471,6 +473,20 @@ async function bootstrap() {
   ws.refreshActions();
 
   const syncActiveCellContext = () => {
+    const activeCell = getActiveCell();
+    const scaleEl = document.getElementById('chartise-scale-mode');
+    if (scaleEl && activeCell) {
+      const scaleMode = String(activeCell.chart.renderer.get('scaleMode') || 'price');
+      const isLog = Boolean(activeCell.chart.renderer.get('logScale'));
+      const label = isLog
+        ? (currentLocale === 'fa' ? 'مقیاس: لگاریتمی' : 'Scale: Logarithmic')
+        : scaleMode === 'percent'
+          ? (currentLocale === 'fa' ? 'مقیاس: درصدی' : 'Scale: Percent')
+          : scaleMode === 'indexed'
+            ? (currentLocale === 'fa' ? 'مقیاس: شاخص ۱۰۰' : 'Scale: Indexed to 100')
+            : (currentLocale === 'fa' ? 'مقیاس: عادی' : 'Scale: Regular');
+      scaleEl.textContent = label;
+    }
     const active = getActiveSeries();
     if (active) {
       const cachedStatus = provider.getStatus(active.symbol, active.timeframe);
@@ -481,13 +497,17 @@ async function bootstrap() {
     }
   };
 
-  for (const cell of ws.cells()) {
+  const bindActiveCellContext = (cell: { chart: typeof ws.chart }) => {
     cell.chart.on('market:changed', syncActiveCellContext);
-  }
+    cell.chart.renderer.onConfigChanged(syncActiveCellContext);
+  };
+  for (const cell of ws.cells()) bindActiveCellContext(cell);
   ws.on('cell:created', ({ id }) => {
-    ws.cell(id)?.chart.on('market:changed', syncActiveCellContext);
+    const cell = ws.cell(id);
+    if (cell) bindActiveCellContext(cell);
   });
   ws.on('cell:active', syncActiveCellContext);
+  syncActiveCellContext();
 }
 
 void bootstrap();

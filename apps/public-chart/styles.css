@@ -147,6 +147,16 @@ body {
   flex: 1;
 }
 
+.scale-mode {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 #chartise-footer a:not(.footer-brand) {
   color: #93c5fd;
   text-decoration: none;
@@ -163,8 +173,12 @@ body {
     display: none;
   }
   .feed-meta {
-    max-width: 120px;
+    max-width: 100px;
     font-size: 10px;
+  }
+  .scale-mode {
+    padding-inline: 5px;
+    font-size: 9px;
   }
   #chartise-footer #attribution-note {
     display: none;

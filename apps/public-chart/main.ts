@@ -10,6 +10,10 @@ import {
 } from './chartiseProvider';
 import { createChartiseGuestStorage } from './storage';
 import { registerChartiseFaLocale } from './faLocale';
+import { registerWidgetAction, type WidgetContext } from '../../src/plugin';
+import { registerIcon, svg16 } from '../../src/core/icons';
+import { msg } from '../../src/core/i18n/message';
+import { registerChartisePublicPanels } from './extensions';
 
 const PERSIST_KEY = 'chartise-public-v1';
 const LANG_KEY = 'chartise-charts:lang';
@@ -213,16 +217,7 @@ function applyShellLanguage(locale: UiLocale) {
   document.documentElement.lang = locale;
   document.documentElement.dir = locale === 'fa' ? 'rtl' : 'ltr';
 
-  const langBtn = document.getElementById('lang-toggle-btn');
-  const copyBtn = document.getElementById('copy-link-btn');
-  const shareBtn = document.getElementById('share-analysis-btn');
-  const fsBtn = document.getElementById('fullscreen-link-btn');
   const noteEl = document.getElementById('attribution-note');
-
-  if (langBtn) langBtn.textContent = t.toggleBtn;
-  if (copyBtn) copyBtn.textContent = t.copyLink;
-  if (shareBtn) shareBtn.textContent = t.shareAnalysis;
-  if (fsBtn) fsBtn.textContent = t.fullscreen;
   if (noteEl) noteEl.textContent = t.persistenceNote;
 }
 
@@ -241,11 +236,6 @@ async function bootstrap() {
   const hashMatch = window.location.hash.match(/#analysis=([A-Za-z0-9_-]+)/);
   const sharedSnapshotJson = hashMatch?.[1] ? decodeAnalysisPayload(hashMatch[1]) : null;
   const isSharedPreview = Boolean(sharedSnapshotJson);
-
-  const fullscreenBtn = document.getElementById('fullscreen-link-btn') as HTMLAnchorElement | null;
-  if (fullscreenBtn && isEmbed) {
-    fullscreenBtn.style.display = 'inline-flex';
-  }
 
   const localGuestStorage = createChartiseGuestStorage();
   const activeStorage = sharedSnapshotJson
@@ -267,6 +257,7 @@ async function bootstrap() {
   });
 
   await provider.loadCatalog();
+  registerChartisePublicPanels(provider, getApiBase());
 
   let initialSymbol = explicitSymbol ? provider.resolveAlias(explicitSymbol) : 'XAUUSD';
   let initialTimeframe = parsedExplicitTf ? toVelaTimeframe(parsedExplicitTf) : '15';
@@ -315,7 +306,7 @@ async function bootstrap() {
     symbol: initialSymbol,
     timeframe: initialTimeframe,
     bars: 50000,
-    timeframes: ['1', '5', '15', '30', '60', '240', 'D'],
+    timeframes: ['1', '3', '5', '15', '30', '60', '120', '240', 'D', 'W', '1M'],
     live: true,
     theme: 'dark',
     locale: currentLocale,
@@ -384,51 +375,67 @@ async function bootstrap() {
     return `${window.location.origin}${window.location.pathname}?symbol=${encodeURIComponent(currentSym)}&tf=${encodeURIComponent(currentTf)}`;
   };
 
-  if (fullscreenBtn && isEmbed) {
-    fullscreenBtn.href = buildMarketShareUrl();
-  }
+  const registerActionIcon = () => {
+    registerIcon('chartise-copy-link', svg16('<rect x="5.5" y="2.5" width="7" height="9.5" rx="1"/><path d="M3.5 5.5v7a1 1 0 0 0 1 1h6"/>'));
+    registerIcon('chartise-share-analysis', svg16('<circle cx="12.5" cy="3.5" r="1.8"/><circle cx="3.5" cy="8" r="1.8"/><circle cx="12.5" cy="12.5" r="1.8"/><path d="m5.2 7.2 5.6-2.9M5.2 8.8l5.6 2.9"/>'));
+    registerIcon('chartise-language', svg16('<circle cx="8" cy="8" r="6.2"/><path d="M1.9 8h12.2M8 1.8c1.7 1.7 2.5 3.8 2.5 6.2s-.8 4.5-2.5 6.2C6.3 12.5 5.5 10.4 5.5 8S6.3 3.5 8 1.8Z"/>'));
+  };
+  registerActionIcon();
 
-  const langToggleBtn = document.getElementById('lang-toggle-btn') as HTMLButtonElement | null;
-  if (langToggleBtn) {
-    langToggleBtn.addEventListener('click', () => {
-      currentLocale = currentLocale === 'en' ? 'fa' : 'en';
-      try {
-        window.localStorage.setItem(LANG_KEY, currentLocale);
-      } catch {
-        // ignore storage errors
-      }
-      applyShellLanguage(currentLocale);
-      ws.setLocale({
-        locale: currentLocale,
-        direction: currentLocale === 'fa' ? 'auto' : 'ltr'
-      });
-      if (lastStatusSnap) {
-        updateFeedBanner(lastStatusSnap, currentLocale);
-      }
+  const toggleLocale = (ctx: WidgetContext) => {
+    currentLocale = currentLocale === 'en' ? 'fa' : 'en';
+    try {
+      window.localStorage.setItem(LANG_KEY, currentLocale);
+    } catch {
+      // ignore storage errors
+    }
+    applyShellLanguage(currentLocale);
+    ws.setLocale({
+      locale: currentLocale,
+      direction: currentLocale === 'fa' ? 'auto' : 'ltr'
     });
-  }
+    if (lastStatusSnap) updateFeedBanner(lastStatusSnap, currentLocale);
+    ws.refreshActions();
+    ctx.toast(currentLocale === 'fa' ? 'زبان فارسی فعال شد' : 'English enabled', 'success');
+  };
 
-  const copyBtn = document.getElementById('copy-link-btn') as HTMLButtonElement | null;
-  if (copyBtn) {
-    copyBtn.addEventListener('click', async () => {
-      const shareUrl = buildMarketShareUrl();
-      const t = UI_STRINGS[currentLocale];
+  registerWidgetAction({
+    id: 'chartise-language',
+    target: 'topbar',
+    label: msg('chartise.action.language', 'Switch language'),
+    icon: 'chartise-language',
+    iconOnly: true,
+    mobile: 'menu',
+    order: 20,
+    run: toggleLocale
+  });
+  registerWidgetAction({
+    id: 'chartise-copy-link',
+    target: 'topbar',
+    label: msg('chartise.action.copyLink', 'Copy symbol link'),
+    icon: 'chartise-copy-link',
+    iconOnly: true,
+    mobile: 'menu',
+    order: 21,
+    run: async (ctx) => {
+      const url = buildMarketShareUrl();
       try {
-        await navigator.clipboard.writeText(shareUrl);
-        copyBtn.textContent = t.copied;
-        setTimeout(() => {
-          copyBtn.textContent = UI_STRINGS[currentLocale].copyLink;
-        }, 1800);
+        await navigator.clipboard.writeText(url);
+        ctx.toast(UI_STRINGS[currentLocale].copied, 'success');
       } catch {
-        window.prompt(t.copyLink, shareUrl);
+        window.prompt(UI_STRINGS[currentLocale].copyLink, url);
       }
-    });
-  }
-
-  const shareAnalysisBtn = document.getElementById('share-analysis-btn') as HTMLButtonElement | null;
-  if (shareAnalysisBtn) {
-    shareAnalysisBtn.addEventListener('click', async () => {
-      const t = UI_STRINGS[currentLocale];
+    }
+  });
+  registerWidgetAction({
+    id: 'chartise-share-analysis',
+    target: 'topbar',
+    label: msg('chartise.action.shareAnalysis', 'Share analysis'),
+    icon: 'chartise-share-analysis',
+    iconOnly: true,
+    mobile: 'menu',
+    order: 22,
+    run: async (ctx) => {
       const snapshotJson =
         (isSharedPreview ? sharedSnapshotJson : localGuestStorage.get(PERSIST_KEY)) ||
         JSON.stringify({
@@ -442,23 +449,43 @@ async function bootstrap() {
             }
           ]
         });
-      const encoded = encodeAnalysisPayload(String(snapshotJson));
-      const analysisUrl = `${buildMarketShareUrl()}#analysis=${encoded}`;
+      const url = `${buildMarketShareUrl()}#analysis=${encodeAnalysisPayload(String(snapshotJson))}`;
       try {
-        await navigator.clipboard.writeText(analysisUrl);
-        shareAnalysisBtn.textContent = t.shareCopied;
-        setTimeout(() => {
-          shareAnalysisBtn.textContent = UI_STRINGS[currentLocale].shareAnalysis;
-        }, 2000);
+        await navigator.clipboard.writeText(url);
+        ctx.toast(UI_STRINGS[currentLocale].shareCopied, 'success');
       } catch {
-        window.prompt(t.shareAnalysis, analysisUrl);
+        window.prompt(UI_STRINGS[currentLocale].shareAnalysis, url);
       }
+    }
+  });
+  if (isEmbed) {
+    registerWidgetAction({
+      id: 'chartise-fullscreen',
+      target: 'topbar',
+      label: msg('chartise.action.fullscreen', 'Fullscreen'),
+      icon: 'maximize',
+      iconOnly: true,
+      mobile: 'menu',
+      order: 23,
+      run: (ctx) => ctx.fullscreen.set(true)
     });
   }
+  ws.refreshActions();
 
   const syncActiveCellContext = () => {
-    if (fullscreenBtn && isEmbed) {
-      fullscreenBtn.href = buildMarketShareUrl();
+    const activeCell = getActiveCell();
+    const scaleEl = document.getElementById('chartise-scale-mode');
+    if (scaleEl && activeCell) {
+      const scaleMode = String(activeCell.chart.renderer.get('scaleMode') || 'price');
+      const isLog = Boolean(activeCell.chart.renderer.get('logScale'));
+      const label = isLog
+        ? (currentLocale === 'fa' ? 'مقیاس: لگاریتمی' : 'Scale: Logarithmic')
+        : scaleMode === 'percent'
+          ? (currentLocale === 'fa' ? 'مقیاس: درصدی' : 'Scale: Percent')
+          : scaleMode === 'indexed'
+            ? (currentLocale === 'fa' ? 'مقیاس: شاخص ۱۰۰' : 'Scale: Indexed to 100')
+            : (currentLocale === 'fa' ? 'مقیاس: عادی' : 'Scale: Regular');
+      scaleEl.textContent = label;
     }
     const active = getActiveSeries();
     if (active) {
@@ -470,13 +497,17 @@ async function bootstrap() {
     }
   };
 
-  for (const cell of ws.cells()) {
+  const bindActiveCellContext = (cell: { chart: typeof ws.chart }) => {
     cell.chart.on('market:changed', syncActiveCellContext);
-  }
+    cell.chart.renderer.onConfigChanged(syncActiveCellContext);
+  };
+  for (const cell of ws.cells()) bindActiveCellContext(cell);
   ws.on('cell:created', ({ id }) => {
-    ws.cell(id)?.chart.on('market:changed', syncActiveCellContext);
+    const cell = ws.cell(id);
+    if (cell) bindActiveCellContext(cell);
   });
   ws.on('cell:active', syncActiveCellContext);
+  syncActiveCellContext();
 }
 
 void bootstrap();

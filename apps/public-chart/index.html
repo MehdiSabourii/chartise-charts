@@ -10,31 +10,7 @@
   </head>
   <body>
     <div id="chartise-shell">
-      <header id="chartise-topbar">
-        <div class="brand-group">
-          <a href="https://chartise.com" target="_top" class="brand-link" title="Chartise">
-            <img src="./logo-white.png" alt="Chartise" class="brand-logo-full" />
-            <img src="./logo-element.png" alt="Chartise" class="brand-logo-mobile" />
-          </a>
-          <span id="feed-badge" class="feed-badge status-loading">Connecting…</span>
-          <span id="feed-meta" class="feed-meta"></span>
-        </div>
 
-        <div class="actions-group">
-          <button id="lang-toggle-btn" type="button" class="action-btn" title="Switch language / تغییر زبان">
-            FA
-          </button>
-          <button id="copy-link-btn" type="button" class="action-btn" title="Copy direct symbol & timeframe link">
-            Copy Link
-          </button>
-          <button id="share-analysis-btn" type="button" class="action-btn action-accent" title="Share analysis with drawings & indicators">
-            Share Analysis
-          </button>
-          <a id="fullscreen-link-btn" href="./" target="_blank" rel="noreferrer" class="action-btn action-primary" style="display: none;">
-            Fullscreen
-          </a>
-        </div>
-      </header>
 
       <div id="notice-banner" class="notice-banner" style="display: none;">
         <span id="notice-text"></span>
@@ -44,7 +20,15 @@
       <main id="chart-root"></main>
 
       <footer id="chartise-footer">
-        <span>Powered by <a href="https://github.com/LuxAlgo/Vela" target="_blank" rel="noreferrer">Vela</a> (Apache-2.0) • Chartise Public Charts</span>
+        <a href="https://chartise.com" target="_top" class="footer-brand" title="Chartise">
+          <img src="./logo-white.png" alt="Chartise" />
+        </a>
+        <div class="footer-feed">
+          <span id="feed-badge" class="feed-badge status-loading">Connecting…</span>
+          <span id="feed-meta" class="feed-meta"></span>
+          <span id="chartise-scale-mode" class="scale-mode">Scale: Regular</span>
+        </div>
+        <span class="footer-credit">Powered by <a href="https://github.com/LuxAlgo/Vela" target="_blank" rel="noreferrer">Vela</a> (Apache-2.0) • Chartise Public Charts</span>
         <span id="attribution-note">Local browser persistence enabled</span>
       </footer>
     </div>

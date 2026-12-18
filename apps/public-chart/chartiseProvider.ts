@@ -143,11 +143,13 @@ export function toVelaTimeframe(chartiseTf: string): string | null {
 
 export function mapFreshnessToStatus(
   freshnessRaw: string | undefined,
-  hasBars: boolean
+  hasBars: boolean,
+  updatedAt?: number | null,
+  now = Date.now()
 ): FeedStatusSnapshot['status'] {
   if (!hasBars) return 'unavailable';
   const f = String(freshnessRaw || '').toUpperCase();
-  if (f === 'LIVE' || f === 'FRESH') return 'live';
+  if (f === 'LIVE' || f === 'FRESH') return updatedAt != null && updatedAt <= now + 5_000 && now - updatedAt <= 30_000 ? 'live' : 'delayed';
   if (f === 'DELAYED' || f === 'STALE') return 'delayed';
   return 'historical';
 }
@@ -174,7 +176,7 @@ export class ChartisePublicProvider implements DataProvider {
     const task = (async () => {
       try {
         const response = await this.budget.request(`${this.apiBase}/api/v1/public/market-data/quote?symbol=${encodeURIComponent(symbol)}`, true);
-        if (!response?.ok) return null;
+        if (!response?.ok) { this.quotes.set(symbol, {at: Date.now(), value: null}); return null; }
         const value = decodeQuote(symbol, await response.json());
         this.quotes.set(symbol, { at: Date.now(), value });
         return value;
@@ -387,7 +389,7 @@ export class ChartisePublicProvider implements DataProvider {
           this.emitStatus({
             symbol: canonicalSymbol,
             timeframe: chartiseTf,
-            status: mapFreshnessToStatus(freshness, ohlcv.length > 0),
+            status: mapFreshnessToStatus(freshness, ohlcv.length > 0, epochMs(json.updatedAt)),
             sourceLabel: json.source || 'Chartise Reference Feed',
             provider: json.provider || 'mt5',
             freshness,
@@ -442,8 +444,9 @@ export class ChartisePublicProvider implements DataProvider {
         try {
           const q = await this.getQuote(symbol);
           if (stopped) return;
+          if (q && q.updatedAt < lastQuoteTime) { reportQuote(null); return; }
           reportQuote(q);
-          if (!isFreshQuote(q) || q.updatedAt < lastQuoteTime) return;
+          if (!isFreshQuote(q)) return;
           lastQuoteTime = q.updatedAt;
           const prev = this.lastBarBySeries.get(key);
           const next = prev ? updateFormingBar(prev, q, tf) : null;

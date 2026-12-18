@@ -37,8 +37,10 @@ describe('ChartisePublicProvider', () => {
   });
 
   it('maps freshness consistently across initial load and periodic updates', () => {
-    expect(mapFreshnessToStatus('LIVE', true)).toBe('live');
-    expect(mapFreshnessToStatus('FRESH', true)).toBe('live');
+    expect(mapFreshnessToStatus('LIVE', true, 100000, 100000)).toBe('live');
+    expect(mapFreshnessToStatus('FRESH', true, 100000, 100000)).toBe('live');
+    expect(mapFreshnessToStatus('LIVE', true, 100000, 131000)).toBe('delayed');
+    expect(mapFreshnessToStatus('LIVE', true)).toBe('delayed');
     expect(mapFreshnessToStatus('DELAYED', true)).toBe('delayed');
     expect(mapFreshnessToStatus('STALE', true)).toBe('delayed');
     expect(mapFreshnessToStatus('HISTORICAL', true)).toBe('historical');
@@ -83,6 +85,7 @@ describe('ChartisePublicProvider', () => {
         timeframe: '15m',
         source: 'Chartise Reference MT5',
         freshness: 'LIVE',
+        updatedAt: Date.now(),
         bars: [{ timestamp: 1733568000000, open: 1.05, high: 1.052, low: 1.049, close: 1.051, volume: 10 }]
       })
     });

@@ -7,50 +7,16 @@ import {
 } from '../../src/plugin';
 import type { ChartisePublicProvider, ChartisePublicSymbolMeta } from './chartiseProvider';
 import type { WorkspaceWidgetContext } from '../../src/workspace';
-import { paperPnl, replayExit } from './paperMath';
+import { replayExit, type PaperSide } from './paperMath';
+import { accountMetrics, applyMarginStopOut, cancelPending, closePosition as settlePosition, fillPending, newPaperAccount, openPosition, positionPnl, quoteCurrency, replayEntry, reserveOrder, restorePaperAccount, usdRate, validBrackets, type PaperAccount, type PaperMark, type PaperOrder, type PaperPosition } from './paperAccount';
 import type { OHLCV } from '../../src/core/model/ohlcv';
 import { isFreshQuote, type PublicQuote } from './marketData';
 
 const WATCH_KEY = 'chartise-public-market-watch-v1';
-const PAPER_KEY = 'chartise-public-paper-v1';
-
-type Side = 'long' | 'short';
-type EntryType = 'market' | 'limit' | 'stop';
-
-interface PaperPosition {
-  id: string;
-  symbol: string;
-  side: Side;
-  quantity: number;
-  entryPrice: number;
-  stopLoss: number | null;
-  takeProfit: number | null;
-  openedAt: number;
-  feeBps?: number;
-}
-interface PendingOrder {
-  id: string;
-  symbol: string;
-  side: Side;
-  type: Exclude<EntryType, 'market'>;
-  quantity: number;
-  triggerPrice: number;
-  stopLoss: number | null;
-  takeProfit: number | null;
-  createdAt: number;
-  feeBps?: number;
-}
-interface ClosedTrade extends PaperPosition {
-  exitPrice: number;
-  closedAt: number;
-  pnl: number;
-  reason: string;
-}
-interface PaperState {
-  positions: PaperPosition[];
-  pending: PendingOrder[];
-  history: ClosedTrade[];
-}
+const PAPER_KEY = 'chartise-public-paper-v2';
+const REPLAY_PAPER_KEY = 'chartise-public-paper-replay-v2';
+type Side = PaperSide;
+type EntryType = PaperOrder['type'];
 
 const labels = (ctx: WidgetContext, en: string, fa: string): string =>
   ctx.i18n.direction === 'rtl' ? fa : en;
@@ -502,7 +468,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       tp.step = 'any';
       tp.placeholder = labels(ctx, 'Take profit (optional)', 'حد سود (اختیاری)');
       const status = doc.createElement('div');
-      status.className = 'cp-muted';
+      status.className = 'cp-muted'; status.setAttribute('role', 'status');
+      const accountNote = doc.createElement('div'); accountNote.className = 'cp-muted';
       const positions = doc.createElement('div');
       positions.className = 'cp-section cp-scroll';
       const pending = doc.createElement('div');
@@ -513,19 +480,47 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       const submitShort = makeButton(doc, labels(ctx, 'Sell / Short', 'فروش / شورت'), () => void submit('short'));
       const controls = doc.createElement('div');
       controls.className = 'cp-grid';
-      controls.append(orderType, quantity, trigger, sl, tp, fees);
+      const inputLabel = (label: string, input: HTMLElement) => {const e = doc.createElement('label'); e.className = 'cp-item-main'; e.textContent = label; e.append(input); return e;};
+      controls.append(inputLabel(labels(ctx, 'Order type', 'نوع سفارش'), orderType), inputLabel(labels(ctx, 'Quantity (units)', 'حجم (واحد)'), quantity),
+        inputLabel(labels(ctx, 'Trigger price', 'قیمت فعال‌سازی'), trigger), inputLabel(labels(ctx, 'Stop loss', 'حد ضرر'), sl),
+        inputLabel(labels(ctx, 'Take profit', 'حد سود'), tp), inputLabel(labels(ctx, 'Commission (bps)', 'کارمزد (bps)'), fees));
+      const syncTrigger = () => {trigger.disabled = orderType.value === 'market';};
+      orderType.addEventListener('change', syncTrigger); syncTrigger();
       const tradeButtons = doc.createElement('div');
       tradeButtons.className = 'cp-row';
       tradeButtons.append(submitLong, submitShort);
-      root.append(controls, tradeButtons, status, positions, pending, history);
+      const accountSummary = doc.createElement('div');
+      accountSummary.className = 'cp-grid';
+      const settings = doc.createElement('div');
+      settings.className = 'cp-grid';
+      const initialBalance = doc.createElement('input');
+      initialBalance.type = 'number'; initialBalance.className = 'cp-input'; initialBalance.min = '1'; initialBalance.max = '1000000000';
+      initialBalance.setAttribute('aria-label', labels(ctx, 'Initial balance USD', 'موجودی اولیه دلار'));
+      const leverage = doc.createElement('input');
+      leverage.type = 'number'; leverage.className = 'cp-input'; leverage.min = '1'; leverage.max = '100'; leverage.step = '1';
+      leverage.setAttribute('aria-label', labels(ctx, 'Leverage', 'اهرم'));
+      const settingField = (title: string, input: HTMLInputElement) => {
+        const label = doc.createElement('label'); label.textContent = title; label.append(input); return label;
+      };
+      settings.append(settingField(labels(ctx, 'Initial balance (USD)', 'موجودی اولیه (دلار)'), initialBalance),
+        settingField(labels(ctx, 'Leverage (1–100)', 'اهرم (۱ تا ۱۰۰)'), leverage));
+      const reset = makeButton(doc, labels(ctx, 'Reset virtual account', 'بازنشانی حساب مجازی'), () => {
+        if (!canWrite() || inReplay || submitting || refreshing || !confirm(labels(ctx, 'Reset all orders, positions and history?', 'تمام سفارش‌ها، موقعیت‌ها و تاریخچه حذف شوند؟'))) return;
+        try {
+          liveState = state = newPaperAccount(Number(initialBalance.value), Number(leverage.value));
+          generation++; marks.clear(); persist(); render();
+        } catch { status.textContent = labels(ctx, 'Invalid account settings.', 'تنظیمات حساب نامعتبر است.'); }
+      });
+      const replayResult = doc.createElement('div'); replayResult.className = 'cp-muted';
+      root.style.overflowY = 'auto';
+      root.append(accountSummary, settings, reset, controls, tradeButtons, status, accountNote, positions, pending, history, replayResult);
       body.replaceChildren(root);
 
-      let state = safeRead<PaperState>(PAPER_KEY, { positions: [], pending: [], history: [] });
-      if (!state || typeof state !== 'object') state = { positions: [], pending: [], history: [] };
-      if (!Array.isArray(state.positions)) state.positions = [];
-      if (!Array.isArray(state.pending)) state.pending = [];
-      if (!Array.isArray(state.history)) state.history = [];
-      const liveState = state;
+      let liveState = restorePaperAccount(safeRead<unknown>(PAPER_KEY, null));
+      let state = liveState;
+      initialBalance.value = String(state.initialBalance); leverage.value = String(state.leverage);
+      let lastReplay: PaperAccount | null = safeRead<PaperAccount | null>(REPLAY_PAPER_KEY, null);
+      if (lastReplay) lastReplay = restorePaperAccount(lastReplay);
       let inReplay = false;
       let replayBar: OHLCV | null = null;
       let replaySymbol = '';
@@ -537,16 +532,70 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       let marks = new Map<string, PublicQuote>();
       let timer: ReturnType<typeof setInterval> | null = null;
       let disposed = false;
+      let writable = false;
+      let releaseLease = () => {};
+      const canWrite = () => {
+        if (writable) return true;
+        status.textContent = labels(ctx, 'Account is read-only. Close other chart tabs and reload, or use a browser with Web Locks and local storage.', 'حساب فقط خواندنی است. تب‌های دیگر را ببندید و بارگذاری کنید یا از مرورگری با Web Locks و ذخیره محلی استفاده کنید.');
+        return false;
+      };
+      const savePaper = (key: string, value: PaperAccount) => {
+        try { localStorage.setItem(key, JSON.stringify(value)); }
+        catch { writable = false; canWrite(); }
+      };
 
-      const pnlFor = (position: PaperPosition, price: number): number =>
-        paperPnl(position.side, position.quantity, position.entryPrice, price, position.feeBps ?? 0);
-      const persist = () => { if (!inReplay) safeWrite(PAPER_KEY, state); };
+      const fx = new Map<string, {pair: string; quote: PublicQuote}>();
+      const rateFor = (currency: string, symbol: string, price: number): number | null => {
+        const direct = usdRate(currency, symbol, price);
+        if (direct != null || inReplay) return direct;
+        const conversion = fx.get(currency);
+        if (!conversion || !isFreshQuote(conversion.quote) || conversion.quote.bid == null || conversion.quote.ask == null) return null;
+        return usdRate(currency, conversion.pair, (conversion.quote.bid + conversion.quote.ask) / 2);
+      };
+      const refreshFX = async (currency: string, symbol: string) => {
+        if (currency === 'USD' || symbol === 'USD' + currency || inReplay) return;
+        const cached = fx.get(currency);
+        if (cached && isFreshQuote(cached.quote)) return;
+        const catalog = await provider.loadCatalog();
+        for (const pair of [currency + 'USD', 'USD' + currency]) {
+          if (!catalog.some(item => item.symbol === pair && item.assetClass === 'forex')) continue;
+          const quote = await readQuote(pair);
+          if (isFreshQuote(quote) && quote.bid != null && quote.ask != null) { fx.set(currency, {pair, quote}); return; }
+        }
+        fx.delete(currency);
+      };
+      const positionMark = (position: PaperPosition): PaperMark | null => {
+        const quote = marks.get(position.symbol);
+        const price = inReplay ? (position.symbol === replaySymbol ? replayBar?.close ?? null : null)
+          : isFreshQuote(quote ?? null) ? (position.side === 'long' ? quote!.bid : quote!.ask) : null;
+        if (price == null) return null;
+        const rate = rateFor(position.currency, position.symbol, price);
+        return rate == null ? null : {price, rate};
+      };
+      const accountMarks = () => {
+        const result = new Map<string, PaperMark>();
+        for (const position of state.positions) { const mark = positionMark(position); if (mark) result.set(position.id, mark); }
+        return result;
+      };
+      const persist = () => {
+        if (!writable) return;
+        savePaper(inReplay ? REPLAY_PAPER_KEY : PAPER_KEY, state);
+      };
       const closePosition = (position: PaperPosition, price: number, reason: string) => {
-        if (!state.positions.some(p => p.id === position.id)) return;
-        const pnl = pnlFor(position, price);
-        state.positions = state.positions.filter((item) => item.id !== position.id);
-        state.history = [{ ...position, exitPrice: price, closedAt: inReplay ? replayBar!.time : Date.now(), pnl, reason }, ...state.history].slice(0, 100);
-        persist();
+        if (!canWrite()) return false;
+        const rate = rateFor(position.currency, position.symbol, price);
+        if (rate == null) return false;
+        const closed = settlePosition(state, position.id, price, rate, inReplay ? replayBar!.time : Date.now(), reason);
+        if (closed) persist();
+        return !!closed;
+      };
+      const enforceMargin = () => {
+        if (!writable) return;
+        const closed = applyMarginStopOut(state, accountMarks(), inReplay ? replayBar!.time : Date.now());
+        if (closed.length) {
+          status.textContent = labels(ctx, 'Margin stop-out closed positions: ', 'توقف مارجین؛ تعداد موقعیت بسته‌شده: ') + closed.length;
+          persist();
+        }
       };
 
       const localizeControls = () => {
@@ -563,6 +612,27 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
 
       const render = () => {
         localizeControls();
+        accountSummary.replaceChildren();
+        const metrics = accountMetrics(state, accountMarks());
+        for (const [label, value, suffix] of [
+          [labels(ctx, 'Balance', 'موجودی'), metrics.balance, ' $'],
+          [labels(ctx, 'Equity', 'ارزش حساب'), metrics.equity, ' $'],
+          [labels(ctx, 'Free margin', 'مارجین آزاد'), metrics.freeMargin, ' $'],
+          [labels(ctx, 'Used margin', 'مارجین مصرفی'), metrics.usedMargin, ' $'],
+          [labels(ctx, 'Reserved margin', 'مارجین رزرو'), metrics.reservedMargin, ' $'],
+          [labels(ctx, 'Unrealized P/L', 'سود/زیان باز'), metrics.unrealized, ' $'],
+          [labels(ctx, 'Realized balance change', 'تغییر موجودی'), metrics.realized, ' $'],
+          [labels(ctx, 'Margin level', 'سطح مارجین'), metrics.marginLevel, '%']
+        ] as const) {
+          const field = doc.createElement('div'); field.className = 'cp-item-main';
+          const title = doc.createElement('span'); title.className = 'cp-muted'; title.textContent = label;
+          const amount = doc.createElement('strong'); amount.textContent = value == null ? '—' : value.toLocaleString('en-US', {maximumFractionDigits: 2}) + suffix;
+          field.append(title, amount); accountSummary.append(field);
+        }
+        reset.disabled = !writable || inReplay || submitting || refreshing;
+        submitLong.disabled = submitShort.disabled = !writable || submitting;
+        initialBalance.disabled = leverage.disabled = inReplay;
+        replayResult.textContent = !inReplay && lastReplay ? labels(ctx, 'Last replay: ', 'آخرین ریپلی: ') + fmtPrice(lastReplay.balance) + ' USD · ' + lastReplay.history.length + labels(ctx, ' closed trades · ', ' معامله بسته · ') + lastReplay.positions.length + labels(ctx, ' open at end', ' باز در پایان') : '';
         positions.replaceChildren();
         pending.replaceChildren();
         history.replaceChildren();
@@ -580,9 +650,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
           positions.append(empty);
         }
         for (const position of state.positions) {
-          const quote = marks.get(position.symbol);
-          const mark = inReplay ? (position.symbol === replaySymbol ? replayBar?.close ?? null : null) : isFreshQuote(quote ?? null) ? (position.side === 'long' ? quote!.bid : quote!.ask) : null;
-          const pnl = mark == null ? null : pnlFor(position, mark);
+          const mark = positionMark(position);
+          const pnl = mark == null ? null : positionPnl(position, mark);
           const row = doc.createElement('div');
           row.className = 'cp-item';
           const main = doc.createElement('span');
@@ -592,15 +661,15 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
           name.textContent = `${position.side.toUpperCase()} ${position.symbol}`;
           const detail = doc.createElement('span');
           detail.className = 'cp-desc';
-          detail.textContent = `${position.quantity} @ ${fmtPrice(position.entryPrice)} · SL ${fmtPrice(position.stopLoss)} · TP ${fmtPrice(position.takeProfit)}`;
+          detail.textContent = `${position.quantity} @ ${fmtPrice(position.entryPrice)} · SL ${fmtPrice(position.stopLoss)} · TP ${fmtPrice(position.takeProfit)} · M ${fmtPrice(position.margin)} USD`;
           main.append(name, detail);
           const result = doc.createElement('span');
           result.className = `cp-price ${pnl == null ? '' : pnl >= 0 ? 'cp-positive' : 'cp-negative'}`;
-          result.textContent = pnl == null ? '—' : `${pnl >= 0 ? '+' : ''}${fmtPrice(pnl)}`;
+          result.textContent = pnl == null ? '—' : `${pnl >= 0 ? '+' : ''}${fmtPrice(pnl)} USD`;
           const close = makeButton(doc, labels(ctx, 'Close', 'بستن'), () => {
-            const current = marks.get(position.symbol);
-            const closePrice = inReplay ? (position.symbol === replaySymbol ? replayBar?.close ?? null : null) : isFreshQuote(current ?? null) ? (position.side === 'long' ? current!.bid : current!.ask) : null;
-            if (closePrice != null) { closePosition(position, closePrice, 'manual'); render(); }
+            if (!canWrite() || (inReplay && (provider.resolveAlias(ctx.symbol) !== replaySymbol || ctx.chart.market.timeframe !== replayTimeframe))) return;
+            const current = positionMark(position);
+            if (current && closePosition(position, current.price, 'manual')) { render(); }
             else status.textContent = labels(ctx, 'No fresh execution price.', 'قیمت معتبر برای بستن موجود نیست.');
           });
           row.append(main, result, close);
@@ -620,7 +689,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
           text.className = 'cp-item-main';
           text.textContent = `${order.type.toUpperCase()} ${order.side.toUpperCase()} ${order.symbol} · ${order.quantity} @ ${fmtPrice(order.triggerPrice)}`;
           const cancel = makeButton(doc, '×', () => {
-            state.pending = state.pending.filter((item) => item.id !== order.id);
+            if (!canWrite()) return;
+            cancelPending(state, order.id);
             persist();
             render();
           }, 'cp-button-danger');
@@ -634,10 +704,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
           row.className = 'cp-item';
           const text = doc.createElement('span');
           text.className = 'cp-item-main';
-          text.textContent = `${trade.side.toUpperCase()} ${trade.symbol} · ${fmtPrice(trade.entryPrice)} → ${fmtPrice(trade.exitPrice)}`;
+          text.textContent = `${trade.side.toUpperCase()} ${trade.symbol} · ${fmtPrice(trade.entryPrice)} → ${fmtPrice(trade.exitPrice)} · ${trade.reason}`;
           const result = doc.createElement('span');
           result.className = `cp-price ${trade.pnl >= 0 ? 'cp-positive' : 'cp-negative'}`;
-          result.textContent = `${trade.pnl >= 0 ? '+' : ''}${fmtPrice(trade.pnl)}`;
+          result.textContent = `${trade.pnl >= 0 ? '+' : ''}${fmtPrice(trade.pnl)} USD`;
           row.append(text, result);
           history.append(row);
         }
@@ -647,14 +717,14 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
           empty.textContent = labels(ctx, 'Closed trades will appear here.', 'معاملات بسته‌شده اینجا می‌آیند.');
           history.append(empty);
         }
-        status.textContent = inReplay
-          ? labels(ctx, 'Separate replay simulation. Step one candle before placing a market order. Uses revealed OHLC only; stop wins ambiguous bars. Live account is paused. Replay orders are session-only.', 'شبیه‌سازی مستقل ریپلی؛ پیش از سفارش بازار یک کندل جلو بروید. فقط OHLC آشکارشده؛ در کندل مبهم حد ضرر مقدم است. حساب زنده متوقف است و سفارش‌های ریپلی فقط در نشست فعلی هستند.')
-          : labels(ctx, 'Browser-only simulation, not a broker. Quantity in units, fee in basis points per side. P/L in symbol quote units; no conversion. Execution runs while page is open.', 'شبیه‌سازی مرورگری، نه کارگزاری. حجم به واحد و کارمزد به واحد پایه در هر سمت. سود و زیان در واحد مظنهٔ نماد؛ بدون تبدیل ارز. اجرا فقط در صفحه باز.');
+        accountNote.textContent = inReplay
+          ? labels(ctx, 'Separate replay account. Revealed OHLC only; stop wins ambiguous bars. Entries use candle triggers; newly filled brackets start next bar. No live FX conversion.', 'حساب مستقل ریپلی؛ فقط OHLC آشکارشده. حد ضرر در کندل مبهم مقدم است. سفارش با عبور از قیمت فعال می‌شود و حدها از کندل بعدی اجرا می‌شوند. بدون تبدیل زنده ارز.')
+          : labels(ctx, 'Virtual USD account, units (not lots), fixed entry margin, fees per side in bps. FX conversion uses fresh prices; stop-out at 50% margin level. Execution only while this page is open.', 'حساب مجازی دلاری؛ حجم واحد، نه لات؛ مارجین ثابت ورود و کارمزد هر سمت به bps. تبدیل ارز با قیمت معتبر؛ توقف مارجین در سطح ۵۰٪. اجرا فقط در صفحه باز.');
       };
 
       const submit = async (side: Side) => {
-        if (submitting) return;
-        submitting = true;
+        if (submitting || !canWrite()) return;
+        submitting = true; status.textContent = '';
         submitLong.disabled = submitShort.disabled = true;
         try {
         const generationAtSubmit = generation;
@@ -687,38 +757,37 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
           return;
         }
         if ((stopLoss != null && stopLoss <= 0) || (takeProfit != null && takeProfit <= 0)) { status.textContent = labels(ctx, 'Stops must be positive.', 'حد سود و ضرر باید مثبت باشند.'); return; }
-        const validStops = (entry: number) => (stopLoss == null || (side === 'long' ? stopLoss < entry : stopLoss > entry)) && (takeProfit == null || (side === 'long' ? takeProfit > entry : takeProfit < entry));
-        if (selectedType !== 'market' && !validStops(triggerPrice)) { status.textContent = labels(ctx, 'Invalid stop or target for this side.', 'حد سود یا ضرر نامعتبر است.'); return; }
-        const id = crypto.randomUUID();
-        if (selectedType === 'market') {
-          const quote = inReplay ? null : await readQuote(symbol, 0);
-          if (disposed || generationAtSubmit !== generation || provider.resolveAlias(ctx.symbol) !== symbol) return;
-          const price = inReplay ? replayBar?.close ?? null : isFreshQuote(quote) ? (side === 'long' ? quote.ask : quote.bid) : null;
-          if (price == null) {
-            status.textContent = labels(ctx, 'No quote is available for this symbol.', 'برای این نماد مظنه‌ای دریافت نشد.');
-            return;
-          }
-          if (!validStops(price)) { status.textContent = labels(ctx, 'Invalid stop or target for this side.', 'حد سود یا ضرر نامعتبر است.'); return; }
-          state.positions = [...state.positions, {
-            id, symbol, side, quantity: qty, entryPrice: price, stopLoss, takeProfit, feeBps, openedAt: inReplay ? replayBar!.time : Date.now()
-          }];
-          if (quote) marks.set(symbol, quote);
-          persist();
-          render();
-          return;
+        const catalog = await provider.loadCatalog();
+        const meta = catalog.find(item => item.symbol === symbol);
+        const currency = meta && quoteCurrency(meta.symbol, meta.assetClass, meta.exchange);
+        if (!currency) { status.textContent = labels(ctx, 'USD valuation unavailable for this instrument.', 'ارزش‌گذاری دلاری این نماد موجود نیست.'); return; }
+        const quote = inReplay ? null : await readQuote(symbol, 0);
+        await refreshFX(currency, symbol);
+        if (disposed || generationAtSubmit !== generation || provider.resolveAlias(ctx.symbol) !== symbol) return;
+        const price = inReplay ? replayBar?.close ?? null : isFreshQuote(quote) ? (side === 'long' ? quote.ask : quote.bid) : null;
+        const markPrice = inReplay ? price : isFreshQuote(quote) ? (side === 'long' ? quote.bid : quote.ask) : null;
+        if (price == null || markPrice == null) { status.textContent = labels(ctx, 'A fresh two-sided quote is required.', 'مظنه معتبر خرید و فروش لازم است.'); return; }
+        if (quote) marks.set(symbol, quote);
+        const order: PaperOrder = {id: crypto.randomUUID(), symbol, currency, side, type: selectedType, quantity: qty,
+          triggerPrice: selectedType === 'market' ? price : triggerPrice, feeBps, stopLoss, takeProfit, createdAt: inReplay ? replayBar!.time : Date.now()};
+        const entry = selectedType === 'market' ? price : triggerPrice;
+        const rate = rateFor(currency, symbol, entry);
+        if (rate == null) { status.textContent = labels(ctx, 'Fresh USD conversion unavailable (cross currency in replay is unsupported).', 'تبدیل معتبر دلار موجود نیست؛ ارز متقاطع در ریپلی پشتیبانی نمی‌شود.'); return; }
+        if (!validBrackets(order, entry)) { status.textContent = labels(ctx, 'Invalid stop or target for this side.', 'حد سود یا ضرر نامعتبر است.'); return; }
+        if (selectedType !== 'market') {
+          const correctSide = selectedType === 'limit' ? (side === 'long' ? triggerPrice < price : triggerPrice > price) : (side === 'long' ? triggerPrice > price : triggerPrice < price);
+          if (!correctSide) { status.textContent = labels(ctx, 'Trigger is on the wrong side of the current quote.', 'قیمت فعال‌سازی در سمت نادرست مظنه است.'); return; }
         }
-        state.pending = [...state.pending, {
-          id, symbol, side, type: selectedType,
-          quantity: qty, triggerPrice, stopLoss, takeProfit, feeBps, createdAt: inReplay ? replayBar!.time : Date.now()
-        }];
-        persist();
-        trigger.value = '';
-        render();
-        } finally { submitting = false; submitLong.disabled = submitShort.disabled = false; }
+        const success = selectedType === 'market'
+          ? openPosition(state, order, price, rate, markPrice, order.createdAt, accountMarks())
+          : reserveOrder(state, order, rate, accountMarks());
+        if (!success) { status.textContent = labels(ctx, 'Insufficient or unknown free margin.', 'مارجین آزاد ناکافی یا نامشخص است.'); return; }
+        persist(); trigger.value = ''; render();
+        } catch { status.textContent = labels(ctx, 'Execution data unavailable.', 'داده اجرای سفارش در دسترس نیست.'); } finally { submitting = false; submitLong.disabled = submitShort.disabled = !writable; reset.disabled = !writable || inReplay || refreshing; }
       };
 
       const refreshMarks = async () => {
-        if (refreshing || inReplay || disposed) return;
+        if (refreshing || inReplay || disposed || submitting || !writable) return;
         refreshing = true;
         const generationAtRefresh = generation;
         try {
@@ -729,6 +798,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
         if (!symbols.length) return;
         const next: Array<readonly [string, PublicQuote | null]> = [];
         for (let i = 0; i < symbols.length; i += 3) next.push(...await Promise.all(symbols.slice(i, i + 3).map(async (symbol) => [symbol, await readQuote(symbol, 0)] as const)));
+        for (const item of [...state.positions, ...state.pending]) await refreshFX(item.currency, item.symbol);
         if (disposed || inReplay || generationAtRefresh !== generation) return;
         for (const [symbol, quote] of next) { if (isFreshQuote(quote)) marks.set(symbol, quote); else marks.delete(symbol); }
         for (const order of [...state.pending]) {
@@ -740,11 +810,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
               ? order.side === 'long' ? price <= order.triggerPrice : price >= order.triggerPrice
               : order.side === 'long' ? price >= order.triggerPrice : price <= order.triggerPrice;
           if (!shouldFill) continue;
-          state.pending = state.pending.filter((item) => item.id !== order.id);
-          state.positions = [...state.positions, {
-            id: order.id, symbol: order.symbol, side: order.side, quantity: order.quantity,
-            entryPrice: price, stopLoss: order.stopLoss, takeProfit: order.takeProfit, feeBps: order.feeBps, openedAt: Date.now()
-          }];
+          const markPrice = order.side === 'long' ? quote!.bid : quote!.ask;
+          const rate = rateFor(order.currency, order.symbol, price);
+          if (rate != null && markPrice != null && accountMetrics(state, accountMarks()).freeMargin != null)
+            if (!fillPending(state, order.id, price, rate, markPrice, Date.now(), accountMarks())) status.textContent = labels(ctx, 'Pending order cancelled: margin or bracket invalid at execution.', 'سفارش به دلیل مارجین یا حد نامعتبر در قیمت اجرا لغو شد.') + ' ' + order.symbol;
         }
         for (const position of [...state.positions]) {
           const quote = marks.get(position.symbol);
@@ -758,15 +827,14 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
             : position.takeProfit != null && price <= position.takeProfit;
           if (stopped || targeted) closePosition(position, price, stopped ? 'stop-loss' : 'take-profit');
         }
-        persist();
-        render();
-        } finally { refreshing = false; }
+        enforceMargin(); persist(); render();
+        } finally { refreshing = false; reset.disabled = !writable || inReplay || submitting; }
       };
 
       const startReplayPaper = () => {
         generation++;
         inReplay = true;
-        state = { positions: [], pending: [], history: [] };
+        state = newPaperAccount(liveState.initialBalance, liveState.leverage);
         replayBar = null;
         replaySymbol = provider.resolveAlias(ctx.symbol);
         replayTimeframe = ctx.chart.market.timeframe ?? '';
@@ -774,6 +842,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       };
       const endReplayPaper = () => {
         generation++;
+        if (!inReplay) return;
+        lastReplay = state; if (writable) savePaper(REPLAY_PAPER_KEY, state);
         inReplay = false;
         replayBar = null;
         state = liveState;
@@ -787,7 +857,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
         let revealed: OHLCV | null = null;
         const off = chart.on('bar', bar => { if (inReplay && chart.replay.state.active) revealed = bar; });
         const stepOff = chart.on('replay:step', event => {
-          if (!inReplay || !revealed || revealed.time !== event.cursorTime || provider.resolveAlias(ctx.symbol) !== replaySymbol || chart.market.timeframe !== replayTimeframe || (replayBar && revealed.time <= replayBar.time)) return;
+          if (!writable || !inReplay || !revealed || revealed.time !== event.cursorTime || provider.resolveAlias(ctx.symbol) !== replaySymbol || chart.market.timeframe !== replayTimeframe || (replayBar && revealed.time <= replayBar.time)) return;
           const bar = revealed;
           replayBar = bar;
           for (const pos of [...state.positions]) {
@@ -795,14 +865,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
             const exit = replayExit(pos.side, bar, pos.stopLoss, pos.takeProfit);
             if (exit) closePosition(pos, exit.price, exit.reason);
           }
-          // Pending fills use the next revealed candle close, not its unseen intra-bar path.
           for (const order of [...state.pending]) {
-            const price = bar.close;
-            const hit = order.type === 'limit' ? (order.side === 'long' ? price <= order.triggerPrice : price >= order.triggerPrice) : (order.side === 'long' ? price >= order.triggerPrice : price <= order.triggerPrice);
-            if (!hit || order.createdAt >= bar.time) continue;
-            state.pending = state.pending.filter(p => p.id !== order.id);
-            state.positions.push({ ...order, openedAt: bar.time, entryPrice: price });
+            const price = replayEntry(order, bar);
+            if (price == null) continue;
+            const rate = rateFor(order.currency, order.symbol, price);
+            if (rate != null) fillPending(state, order.id, price, rate, price, bar.time, accountMarks());
           }
+          enforceMargin(); persist();
           render();
         });
         offBar = () => { off(); stepOff(); };
@@ -811,14 +880,28 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       const offEnd = replay.on('replay:end', endReplayPaper);
       bindReplayChart(ctx.chart);
       timer = setInterval(() => void refreshMarks(), 15_000);
-      void refreshMarks();
+      if (navigator.locks) {
+        void navigator.locks.request(PAPER_KEY, {ifAvailable:true}, async lock => {
+          if (!lock || disposed) { if (!disposed) { canWrite(); render(); } return; }
+          try {
+            // Validate persistent storage before enabling mutations.
+            localStorage.setItem(PAPER_KEY + ':probe', '1'); localStorage.removeItem(PAPER_KEY + ':probe');
+            writable = true;
+            liveState = restorePaperAccount(safeRead<unknown>(PAPER_KEY, null));
+            if (!inReplay) { state = liveState; initialBalance.value = String(state.initialBalance); leverage.value = String(state.leverage); }
+            status.textContent = safeRead<unknown>('chartise-public-paper-v1', null) ? labels(ctx, 'Legacy quote-unit orders were kept separately, not converted to USD.', 'سفارش‌های قدیمی بر حسب ارز مظنه جداگانه حفظ شدند و به دلار تبدیل نشده‌اند.') : '';
+            render(); void refreshMarks();
+            await new Promise<void>(resolve => { releaseLease = resolve; });
+          } catch { writable = false; canWrite(); render(); }
+        }).catch(() => { if (!disposed) { writable = false; canWrite(); render(); } });
+      } else canWrite();
       const offLocale = ctx.chart.on('locale:changed', render);
       render();
       return {
         onChart: bindReplayChart,
         onOpen() { void refreshMarks(); },
         destroy() {
-          disposed = true;
+          disposed = true; writable = false; releaseLease();
           offStart(); offEnd(); offBar();
           offLocale();
           if (timer) clearInterval(timer);

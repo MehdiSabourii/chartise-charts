@@ -1,3 +1,4 @@
+import { registerStrategyTester } from './strategyTester';
 import { registerPineEditor, registerPinePersistence } from './pineEditor';
 import { VelaWorkspace } from '../../src/workspace';
 import type { WidgetStorage } from '../../src/widget';
@@ -334,6 +335,7 @@ async function bootstrap() {
   // Contributed panels require an active chart; mount them after the workspace builds its cells.
   registerChartisePublicPanels(provider);
   registerPineEditor();
+  registerStrategyTester();
   ws.refreshActions();
 
   const getActiveCell = () => {

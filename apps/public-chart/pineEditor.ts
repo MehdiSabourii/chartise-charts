@@ -88,6 +88,12 @@ export function registerPineEditor(): void {
       example.className = 'cp-button';
       example.textContent = tr('SMA example', 'نمونه SMA');
       example.onclick = () => { if (!source.value.trim() || confirm(tr('Replace this draft?', 'پیش‌نویس جایگزین شود؟'))) source.value = '//@version=5\nindicator("Chartise SMA", overlay=true)\nplot(ta.sma(close, 20))'; };
+      const strategyExample = doc.createElement('button');
+      strategyExample.type = 'button'; strategyExample.className = 'cp-button';
+      strategyExample.textContent = tr('Strategy example', 'نمونه استراتژی');
+      strategyExample.onclick = () => {
+        if (!source.value.trim() || confirm(tr('Replace this draft?', 'پیش‌نویس جایگزین شود؟'))) source.value = '//@version=5\nstrategy("Chartise Strategy Example", overlay=true, initial_capital=10000)\nfast = ta.sma(close, 5)\nslow = ta.sma(close, 20)\nif ta.crossover(fast, slow)\n    strategy.entry("Long", strategy.long)\nif ta.crossunder(fast, slow)\n    strategy.close("Long")';
+      };
       let cleanup = () => {};
       run.onclick = async () => {
         const script = source.value.trim();
@@ -131,7 +137,7 @@ export function registerPineEditor(): void {
       };
       const controls = doc.createElement('div');
       controls.className = 'cp-toolbar';
-      controls.append(run, save, example);
+      controls.append(run, save, example, strategyExample);
       root.append(note, source, controls, status);
       body.replaceChildren(root);
       return { destroy: () => cleanup() };

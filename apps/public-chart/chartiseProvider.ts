@@ -8,6 +8,8 @@ import type {
 import type { Unsubscribe } from '../../src/core/util/types';
 import { DataUnavailableError } from '../../src/core/data-unavailable';
 import { getSymbolIconDataUri } from './symbolIcons';
+import { PublicRequestBudget } from './requestBudget';
+import { decodeBars, decodeQuote, epochMs, isFreshQuote, updateFormingBar, type PublicQuote } from './marketData';
 
 export interface ChartisePublicSymbolMeta {
   symbol: string;
@@ -98,6 +100,8 @@ export function parseChartiseTimeframe(tf: string | null | undefined): Canonical
     '4h': '4h',
     '4H': '4h',
     H4: '4h',
+    '1440': '1D',
+    '10080': '1W',
     D: '1D',
     '1D': '1D',
     '1d': '1D',
@@ -111,16 +115,16 @@ export function parseChartiseTimeframe(tf: string | null | undefined): Canonical
     MN1: '1M',
     MN: '1M'
   };
-  return map[raw] || map[raw.toUpperCase()] || null;
+  return Object.prototype.hasOwnProperty.call(map, raw) ? map[raw]! : Object.prototype.hasOwnProperty.call(map, raw.toUpperCase()) ? map[raw.toUpperCase()]! : null;
 }
 
-export function toChartiseTimeframe(velaTf: string): CanonicalPublicTimeframe {
-  return parseChartiseTimeframe(velaTf) || '15m';
+export function toChartiseTimeframe(velaTf: string): CanonicalPublicTimeframe | null {
+  return parseChartiseTimeframe(velaTf);
 }
 
-export function toVelaTimeframe(chartiseTf: string): string {
+export function toVelaTimeframe(chartiseTf: string): string | null {
   const parsed = parseChartiseTimeframe(chartiseTf);
-  if (!parsed) return '15';
+  if (!parsed) return null;
   const map: Record<CanonicalPublicTimeframe, string> = {
     '1m': '1',
     '3m': '3',
@@ -132,7 +136,7 @@ export function toVelaTimeframe(chartiseTf: string): string {
     '4h': '240',
     '1D': 'D',
     '1W': 'W',
-    '1M': '1M'
+    '1M': 'M'
   };
   return map[parsed];
 }
@@ -155,6 +159,30 @@ export class ChartisePublicProvider implements DataProvider {
   private inFlightRequests = new Map<string, Promise<OHLCV[]>>();
   private statusBySeries = new Map<string, FeedStatusSnapshot>();
   private lastBarBySeries = new Map<string, OHLCV>();
+  private readonly budget = new PublicRequestBudget();
+  private readonly quotes = new Map<string, { at: number; value: PublicQuote | null }>();
+  private readonly quoteRequests = new Map<string, Promise<PublicQuote | null>>();
+  private readonly subscriptions = new Map<string, { callbacks: Set<(bar: OHLCV) => void>; dispose: () => void }>();
+  private catalogRequest: Promise<ChartisePublicSymbolMeta[]> | null = null;
+
+  async getQuote(rawSymbol: string, maxAgeMs = 5000): Promise<PublicQuote | null> {
+    const symbol = this.resolveAlias(rawSymbol);
+    const cached = this.quotes.get(symbol);
+    if (cached && Date.now() - cached.at < Math.max(1000, maxAgeMs)) return cached.value;
+    const existing = this.quoteRequests.get(symbol);
+    if (existing) return existing;
+    const task = (async () => {
+      try {
+        const response = await this.budget.request(`${this.apiBase}/api/v1/public/market-data/quote?symbol=${encodeURIComponent(symbol)}`, true);
+        if (!response?.ok) return null;
+        const value = decodeQuote(symbol, await response.json());
+        this.quotes.set(symbol, { at: Date.now(), value });
+        return value;
+      } catch { return null; }
+    })();
+    this.quoteRequests.set(symbol, task);
+    try { return await task; } finally { this.quoteRequests.delete(symbol); }
+  }
 
   constructor(options: {
     apiBase: string;
@@ -182,7 +210,7 @@ export class ChartisePublicProvider implements DataProvider {
       name: 'chartise',
       displayName: 'Chartise Market Data',
       requiresApiKey: false,
-      supportedTimeframes: ['1', '3', '5', '15', '30', '60', '120', '240', 'D', 'W', '1M'],
+      supportedTimeframes: ['1', '3', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'],
       capabilities: {
         enumerate: true,
         stream: true,
@@ -193,18 +221,21 @@ export class ChartisePublicProvider implements DataProvider {
 
   public async loadCatalog(): Promise<ChartisePublicSymbolMeta[]> {
     if (this.symbolsCache) return this.symbolsCache;
-    try {
-      const res = await fetch(`${this.apiBase}/api/v1/public/market-data/symbols`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (json?.success && Array.isArray(json.items) && json.items.length > 0) {
-        this.symbolsCache = json.items;
-        return this.symbolsCache!;
-      }
-    } catch {
-      // Fallback to minimal list if catalog endpoint is unreachable
-    }
-    return DEFAULT_FALLBACK_SYMBOLS;
+    if (this.catalogRequest) return this.catalogRequest;
+    const task = (async () => {
+      try {
+        const res = await this.budget.request(`${this.apiBase}/api/v1/public/market-data/symbols`);
+        if (!res?.ok) throw new Error('Catalog unavailable');
+        const json = await res.json();
+        if (json?.success && Array.isArray(json.items) && json.items.length) {
+          const items = json.items.filter((item: ChartisePublicSymbolMeta) => item && typeof item.symbol === 'string' && typeof item.displayName === 'string' && typeof item.displayNameFa === 'string' && Array.isArray(item.aliases) && item.aliases.every(a => typeof a === 'string') && Array.isArray(item.supportedTimeframes));
+          if (items.length) { this.symbolsCache = items; return items; }
+        }
+      } catch { /* Retry on the next catalog request. */ }
+      return DEFAULT_FALLBACK_SYMBOLS;
+    })();
+    this.catalogRequest = task;
+    try { return await task; } finally { this.catalogRequest = null; }
   }
 
   public resolveAlias(rawSymbol: string): string {
@@ -258,7 +289,7 @@ export class ChartisePublicProvider implements DataProvider {
       timeframes: {
         finest: '1',
         default: '15',
-        list: meta.supportedTimeframes.map(toVelaTimeframe)
+        list: meta.supportedTimeframes.map(toVelaTimeframe).filter((tf): tf is string => tf !== null)
       },
       timezone: meta.assetClass === 'crypto' ? 'Etc/UTC' : 'America/New_York'
     };
@@ -318,7 +349,8 @@ export class ChartisePublicProvider implements DataProvider {
 
     const fetchPromise = (async (): Promise<OHLCV[]> => {
       try {
-        const res = await fetch(`${this.apiBase}/api/v1/public/market-data/bars?${params.toString()}`);
+        const res = await this.budget.request(`${this.apiBase}/api/v1/public/market-data/bars?${params.toString()}`);
+        if (!res) return [];
         const json = await res.json().catch(() => ({}));
 
         if (!res.ok || !json?.success) {
@@ -337,18 +369,11 @@ export class ChartisePublicProvider implements DataProvider {
           return [];
         }
 
-        const rawBars = Array.isArray(json.bars) ? json.bars : [];
-        const ohlcv: OHLCV[] = rawBars
-          .map((b: any) => ({
-            time: Number(b.timestamp > 1e12 ? b.timestamp : b.timestamp * 1000),
-            open: Number(b.open),
-            high: Number(b.high),
-            low: Number(b.low),
-            close: Number(b.close),
-            volume: b.volume !== undefined ? Number(b.volume) : 0
-          }))
-          .filter((b: OHLCV) => Number.isFinite(b.time) && Number.isFinite(b.open) && Number.isFinite(b.close))
-          .sort((a: OHLCV, b: OHLCV) => a.time - b.time);
+        if ((typeof json.symbol === 'string' && this.resolveAlias(json.symbol) !== canonicalSymbol) ||
+            (typeof json.timeframe === 'string' && parseChartiseTimeframe(json.timeframe) !== chartiseTf)) {
+          throw new Error('Market data response identity mismatch');
+        }
+        const ohlcv = decodeBars(json.bars).filter(bar => (range.from === undefined || bar.time >= range.from) && (range.to === undefined || bar.time <= range.to));
 
         const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
         if (ohlcv.length > 0 && !isBackfillChunk) {
@@ -366,7 +391,7 @@ export class ChartisePublicProvider implements DataProvider {
             sourceLabel: json.source || 'Chartise Reference Feed',
             provider: json.provider || 'mt5',
             freshness,
-            updatedAt: Number(json.updatedAt || Date.now()),
+            updatedAt: epochMs(json.updatedAt),
             message: json.warning || null
           });
         }
@@ -396,125 +421,66 @@ export class ChartisePublicProvider implements DataProvider {
   }
 
   public subscribe(ticker: string, timeframe: string, onBar: (bar: OHLCV) => void): Unsubscribe {
-    const canonicalSymbol = this.resolveAlias(ticker);
-    const chartiseTf = parseChartiseTimeframe(timeframe);
-    if (!chartiseTf) {
-      return () => {};
-    }
-
-    const tfMsMap: Record<CanonicalPublicTimeframe, number> = {
-      '1m': 60_000,
-      '3m': 3 * 60_000,
-      '5m': 5 * 60_000,
-      '15m': 15 * 60_000,
-      '30m': 30 * 60_000,
-      '1h': 60 * 60_000,
-      '2h': 2 * 60 * 60_000,
-      '4h': 4 * 60 * 60_000,
-      '1D': 24 * 60 * 60_000,
-      '1W': 7 * 24 * 60 * 60_000,
-      '1M': 30 * 24 * 60 * 60_000
-    };
-    const intervalMs = tfMsMap[chartiseTf];
-    const seriesKey = `${canonicalSymbol}:${chartiseTf}`;
-    let stopped = false;
-
-    const pollLiveQuote = async () => {
-      if (stopped) return;
-      try {
-        const res = await fetch(
-          `${this.apiBase}/api/v1/public/market-data/quote?symbol=${encodeURIComponent(canonicalSymbol)}`
-        );
-        if (!res.ok || stopped) return;
-        const q = await res.json().catch(() => null);
-        if (!q?.success || stopped) return;
-
-        const price = Number(q.bid ?? q.last ?? q.ask);
-        const tsMs = Number(q.updatedAt || Date.now());
-        if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(tsMs)) return;
-
-        const bucketTime =
-          chartiseTf === '1M'
-            ? Date.UTC(new Date(tsMs).getUTCFullYear(), new Date(tsMs).getUTCMonth(), 1)
-            : Math.floor(tsMs / intervalMs) * intervalMs;
-        const prev = this.lastBarBySeries.get(seriesKey);
-
-        let nextBar: OHLCV;
-        if (prev && prev.time === bucketTime) {
-          nextBar = {
-            ...prev,
-            high: Math.max(prev.high, price),
-            low: Math.min(prev.low, price),
-            close: price
-          };
-        } else if (!prev || bucketTime > prev.time) {
-          nextBar = {
-            time: bucketTime,
-            open: prev ? prev.close : price,
-            high: prev ? Math.max(prev.close, price) : price,
-            low: prev ? Math.min(prev.close, price) : price,
-            close: price,
-            volume: 0
-          };
-        } else {
-          return;
-        }
-
-        this.lastBarBySeries.set(seriesKey, nextBar);
-        onBar(nextBar);
-
-        const freshness = String(q.freshness || 'LIVE').toUpperCase();
-        this.emitStatus({
-          symbol: canonicalSymbol,
-          timeframe: chartiseTf,
-          status: mapFreshnessToStatus(freshness, true),
-          sourceLabel: q.source || 'MT5 Terminal',
-          provider: q.provider || 'mt5',
-          freshness,
-          updatedAt: tsMs
-        });
-      } catch {
-        // Non-fatal background quote poll error
-      }
-    };
-
-    const pollBarsBackup = async () => {
-      if (stopped) return;
-      try {
-        const res = await fetch(
-          `${this.apiBase}/api/v1/public/market-data/bars?symbol=${encodeURIComponent(canonicalSymbol)}&timeframe=${encodeURIComponent(chartiseTf)}&countBack=10`
-        );
-        if (!res.ok || stopped) return;
-        const json = await res.json().catch(() => null);
-        if (!json?.success || !Array.isArray(json.bars) || json.bars.length === 0 || stopped) return;
-        const last = json.bars[json.bars.length - 1];
-        const bar: OHLCV = {
-          time: Number(last.timestamp > 1e12 ? last.timestamp : last.timestamp * 1000),
-          open: Number(last.open),
-          high: Number(last.high),
-          low: Number(last.low),
-          close: Number(last.close),
-          volume: last.volume !== undefined ? Number(last.volume) : 0
-        };
-        if (Number.isFinite(bar.time) && Number.isFinite(bar.close)) {
-          const current = this.lastBarBySeries.get(seriesKey);
-          if (!current || bar.time >= current.time) {
-            this.lastBarBySeries.set(seriesKey, bar);
-            onBar(bar);
+    const symbol = this.resolveAlias(ticker);
+    const tf = parseChartiseTimeframe(timeframe);
+    if (!tf) return () => {};
+    const key = `${symbol}:${tf}`;
+    let stream = this.subscriptions.get(key);
+    if (!stream) {
+      const callbacks = new Set<(bar: OHLCV) => void>();
+      let stopped = false, quoteBusy = false, barsBusy = false;
+      let lastQuoteTime = 0;
+      const broadcast = (bar: OHLCV) => { for (const cb of callbacks) cb({ ...bar }); };
+      const reportQuote = (q: PublicQuote | null) => {
+        const previous = this.statusBySeries.get(key);
+        const freshness = q?.freshness ?? (previous?.freshness === 'MARKET_CLOSED' ? 'MARKET_CLOSED' : 'DISCONNECTED');
+        this.emitStatus({ symbol, timeframe: tf, status: isFreshQuote(q) && this.lastBarBySeries.has(key) ? 'live' : !q && previous?.freshness === 'MARKET_CLOSED' ? 'historical' : previous?.updatedAt || q ? 'delayed' : 'unavailable', sourceLabel: q?.source ?? previous?.sourceLabel ?? 'Chartise Reference Feed', provider: q?.provider ?? 'chartise', freshness, updatedAt: q?.updatedAt ?? previous?.updatedAt ?? null });
+      };
+      const pollQuote = async () => {
+        if (stopped || quoteBusy) return;
+        quoteBusy = true;
+        try {
+          const q = await this.getQuote(symbol);
+          if (stopped) return;
+          reportQuote(q);
+          if (!isFreshQuote(q) || q.updatedAt < lastQuoteTime) return;
+          lastQuoteTime = q.updatedAt;
+          const prev = this.lastBarBySeries.get(key);
+          const next = prev ? updateFormingBar(prev, q, tf) : null;
+          if (next) { this.lastBarBySeries.set(key, next); broadcast(next); }
+        } finally { quoteBusy = false; }
+      };
+      const pollBars = async () => {
+        if (stopped || barsBusy) return;
+        barsBusy = true;
+        try {
+          const res = await this.budget.request(`${this.apiBase}/api/v1/public/market-data/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(tf)}&countBack=10`, true);
+          if (!res?.ok || stopped) return;
+          const json = await res.json();
+          if (!json?.success || stopped) return;
+          if ((typeof json.symbol === 'string' && this.resolveAlias(json.symbol) !== symbol) || (typeof json.timeframe === 'string' && parseChartiseTimeframe(json.timeframe) !== tf)) return;
+          const bars = decodeBars(json.bars);
+          const current = this.lastBarBySeries.get(key);
+          for (const bar of bars) {
+            if (!current || bar.time >= current.time) {
+              this.lastBarBySeries.set(key, bar);
+              broadcast(bar);
+            }
           }
-        }
-      } catch {
-        // Non-fatal background poll error
-      }
-    };
-
-    void pollLiveQuote();
-    const quoteTimer = window.setInterval(pollLiveQuote, 2000);
-    const barsTimer = window.setInterval(pollBarsBackup, 15000);
+        } catch { /* The quote path owns connectivity status. */ }
+        finally { barsBusy = false; }
+      };
+      const quoteTimer = setInterval(() => void pollQuote(), 5000);
+      const barsTimer = setInterval(() => void pollBars(), 15000);
+      stream = { callbacks, dispose: () => { stopped = true; clearInterval(quoteTimer); clearInterval(barsTimer); } };
+      this.subscriptions.set(key, stream);
+      void pollQuote();
+    }
+    stream.callbacks.add(onBar);
+    const active = stream;
     return () => {
-      stopped = true;
-      window.clearInterval(quoteTimer);
-      window.clearInterval(barsTimer);
+      active.callbacks.delete(onBar);
+      if (!active.callbacks.size) { active.dispose(); this.subscriptions.delete(key); }
     };
   }
 }

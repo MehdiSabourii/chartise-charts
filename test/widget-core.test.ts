@@ -19,6 +19,8 @@ import { watermarkFontPx } from '../src/widget/watermark';
 describe('parseTimeframe', () => {
     it('bare numbers are minutes; canonical collapses to bare minutes', () => {
         expect(parseTimeframe('3')).toMatchObject({ valid: true, count: 3, unit: 'MIN', canonical: '3', label: '3 minutes', short: '3m' });
+        expect(parseTimeframe('1m')).toMatchObject({ valid: true, canonical: '1' });
+        expect(parseTimeframe('1M')).toMatchObject({ valid: true, canonical: 'M' });
         expect(parseTimeframe('1h')).toMatchObject({ valid: true, canonical: '60', label: '1 hour', short: '1h' });
         expect(parseTimeframe('4H')).toMatchObject({ valid: true, canonical: '240', short: '4h' });
         expect(parseTimeframe('D')).toMatchObject({ valid: true, count: 1, canonical: '1440', short: '1D' });

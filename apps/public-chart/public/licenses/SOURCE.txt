@@ -1,0 +1,16 @@
+Chartise Public Charts
+The standalone public-chart application integrates @luxalgo/vela-pinets 0.3.6
+and PineTS 0.13.1 (AGPL-3.0-only); the Vela core and its original files retain
+their Apache-2.0 notices. See AGPL-3.0.txt.
+
+Corresponding source for the deployed public chart must be published under
+the applicable terms, including the exact revision and build instructions.
+Upstream projects:
+https://github.com/LuxAlgo/Vela-pinets
+https://github.com/LuxAlgo/PineTS
+
+The deployment owner must verify that the published versions correspond to
+the deployed artifacts, including any modifications and required build files.
+
+Application source archive for this build:
+./chartise-public-source.tar.gz

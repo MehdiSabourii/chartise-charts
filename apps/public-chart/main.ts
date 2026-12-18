@@ -1,8 +1,9 @@
+import { registerPineEditor, registerPinePersistence } from './pineEditor';
 import { VelaWorkspace } from '../../src/workspace';
 import type { WidgetStorage } from '../../src/widget';
 import {
   ChartisePublicProvider,
-  FeedStatusSnapshot,
+  type FeedStatusSnapshot,
   PUBLIC_TIMEFRAMES,
   parseChartiseTimeframe,
   toChartiseTimeframe,
@@ -10,7 +11,7 @@ import {
 } from './chartiseProvider';
 import { createChartiseGuestStorage } from './storage';
 import { registerChartiseFaLocale } from './faLocale';
-import { registerWidgetAction, type WidgetContext } from '../../src/plugin';
+import { registerWidgetAction, registerRendererDefaults, type WidgetContext } from '../../src/plugin';
 import { registerIcon, svg16 } from '../../src/core/icons';
 import { msg } from '../../src/core/i18n/message';
 import { registerChartisePublicPanels } from './extensions';
@@ -125,6 +126,7 @@ function encodeAnalysisPayload(json: string): string {
 
 function decodeAnalysisPayload(hashValue: string): string | null {
   try {
+    if (hashValue.length > 200_000) return null;
     const b64 = hashValue.replace(/-/g, '+').replace(/_/g, '/');
     const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
     const binary = atob(b64 + pad);
@@ -137,7 +139,8 @@ function decodeAnalysisPayload(hashValue: string): string | null {
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.charts)) {
       return null;
     }
-    return decoded;
+    for (const cell of parsed.charts) if (cell?.ext && typeof cell.ext === 'object') delete cell.ext['chartise.pine'];
+    return JSON.stringify(parsed);
   } catch {
     return null;
   }
@@ -243,12 +246,14 @@ async function bootstrap() {
     : localGuestStorage;
 
   let getActiveSeries = (): { symbol: string; timeframe: string } | null => null;
+  let replayActive = false;
   let lastStatusSnap: FeedStatusSnapshot | null = null;
 
   const provider = new ChartisePublicProvider({
     apiBase: getApiBase(),
     onStatus: (snap) => {
       const active = getActiveSeries();
+      if (replayActive) return;
       if (!active || (snap.symbol === active.symbol && snap.timeframe === active.timeframe)) {
         lastStatusSnap = snap;
         updateFeedBanner(snap, currentLocale);
@@ -257,10 +262,9 @@ async function bootstrap() {
   });
 
   await provider.loadCatalog();
-  registerChartisePublicPanels(provider, getApiBase());
 
   let initialSymbol = explicitSymbol ? provider.resolveAlias(explicitSymbol) : 'XAUUSD';
-  let initialTimeframe = parsedExplicitTf ? toVelaTimeframe(parsedExplicitTf) : '15';
+  let initialTimeframe = (parsedExplicitTf && toVelaTimeframe(parsedExplicitTf)) || '15';
 
   if (rawExplicitTf && !parsedExplicitTf) {
     showNotice(UI_STRINGS[currentLocale].unsupportedTf(rawExplicitTf), [
@@ -269,7 +273,7 @@ async function bootstrap() {
   }
 
   if (!isSharedPreview) {
-    const savedRaw = localGuestStorage.get(PERSIST_KEY);
+    const savedRaw = await localGuestStorage.get(PERSIST_KEY);
     if (savedRaw) {
       try {
         const parsed = JSON.parse(savedRaw);
@@ -292,7 +296,7 @@ async function bootstrap() {
           const firstChart = parsed?.charts?.[0] || parsed?.cells?.main || parsed;
           if (firstChart?.symbol) initialSymbol = provider.resolveAlias(String(firstChart.symbol));
           if (firstChart?.timeframe && parseChartiseTimeframe(String(firstChart.timeframe))) {
-            initialTimeframe = toVelaTimeframe(String(firstChart.timeframe));
+            initialTimeframe = toVelaTimeframe(String(firstChart.timeframe)) ?? initialTimeframe;
           }
         }
       } catch {
@@ -301,12 +305,16 @@ async function bootstrap() {
     }
   }
 
+  registerPinePersistence();
+  registerRendererDefaults({
+    attribution: '<a href="https://chartise.com" aria-label="Chartise" target="_blank" rel="noopener"><img src="./logo-white.png" alt="Chartise" style="height:16px;width:auto;display:inline-block"/></a><a href="https://velacharts.dev" target="_blank" rel="noopener" style="margin-inline-start:8px;font-size:10px;color:inherit">Charting by Vela</a>'
+  });
   const ws = new VelaWorkspace('#chart-root', {
     layout: '1',
     symbol: initialSymbol,
     timeframe: initialTimeframe,
     bars: 50000,
-    timeframes: ['1', '3', '5', '15', '30', '60', '120', '240', 'D', 'W', '1M'],
+    timeframes: ['1', '3', '5', '15', '30', '60', '120', '240', 'D', 'W', 'M'],
     live: true,
     theme: 'dark',
     locale: currentLocale,
@@ -323,6 +331,11 @@ async function bootstrap() {
     watermark: true
   });
 
+  // Contributed panels require an active chart; mount them after the workspace builds its cells.
+  registerChartisePublicPanels(provider);
+  registerPineEditor();
+  ws.refreshActions();
+
   const getActiveCell = () => {
     try {
       return ws.active || ws.cells()[0];
@@ -336,7 +349,7 @@ async function bootstrap() {
     if (!cell) return null;
     return {
       symbol: provider.resolveAlias(cell.symbol || initialSymbol),
-      timeframe: toChartiseTimeframe(cell.timeframe || initialTimeframe)
+      timeframe: toChartiseTimeframe(cell.timeframe || initialTimeframe) ?? cell.timeframe
     };
   };
 
@@ -371,7 +384,7 @@ async function bootstrap() {
   const buildMarketShareUrl = () => {
     const activeCell = getActiveCell();
     const currentSym = provider.resolveAlias(activeCell?.symbol || initialSymbol);
-    const currentTf = toChartiseTimeframe(activeCell?.timeframe || initialTimeframe);
+    const currentTf = toChartiseTimeframe(activeCell?.timeframe || initialTimeframe) ?? (activeCell?.timeframe || initialTimeframe);
     return `${window.location.origin}${window.location.pathname}?symbol=${encodeURIComponent(currentSym)}&tf=${encodeURIComponent(currentTf)}`;
   };
 
@@ -436,19 +449,11 @@ async function bootstrap() {
     mobile: 'menu',
     order: 22,
     run: async (ctx) => {
-      const snapshotJson =
-        (isSharedPreview ? sharedSnapshotJson : localGuestStorage.get(PERSIST_KEY)) ||
-        JSON.stringify({
-          version: 1,
-          layout: '1',
-          charts: [
-            {
-              id: 'c1',
-              symbol: getActiveCell()?.symbol || initialSymbol,
-              timeframe: getActiveCell()?.timeframe || initialTimeframe
-            }
-          ]
-        });
+      const snapshot = ws.getState();
+      // Sharing a layout must not share executable user scripts or auto-run them.
+      for (const cell of snapshot.charts) if (cell.ext) delete cell.ext['chartise.pine'];
+      const snapshotJson = JSON.stringify(snapshot);
+      if (snapshotJson.length > 100_000) { ctx.toast('Analysis is too large to share as a URL.', 'error'); return; }
       const url = `${buildMarketShareUrl()}#analysis=${encodeAnalysisPayload(String(snapshotJson))}`;
       try {
         await navigator.clipboard.writeText(url);
@@ -472,6 +477,22 @@ async function bootstrap() {
   }
   ws.refreshActions();
 
+  const replayBanner = () => {
+    const badge = document.getElementById('feed-badge');
+    const meta = document.getElementById('feed-meta');
+    if (badge) { badge.className = 'feed-badge status-historical'; badge.textContent = currentLocale === 'fa' ? 'ریپلی' : 'Replay'; }
+    if (meta) meta.textContent = ws.replay.state.cursorTime ? new Date(ws.replay.state.cursorTime).toLocaleString() : '';
+  };
+  const pausedPine = new Set<ReturnType<typeof ws.chart.indicators>[number]>();
+  const pausePine = () => {
+    for (const cell of ws.cells()) for (const i of cell.chart.indicators()) if (i.language === 'pine' && i.visible) {
+      pausedPine.add(i);
+      i.setVisible(false);
+    }
+  };
+  ws.replay.on('replay:start', () => { replayActive = true; pausePine(); replayBanner(); });
+  ws.replay.on('replay:step', () => { pausePine(); replayBanner(); });
+  ws.replay.on('replay:end', () => { replayActive = false; for (const i of pausedPine) { try { i.setVisible(true); } catch { /* removed */ } } pausedPine.clear(); syncActiveCellContext(); });
   const syncActiveCellContext = () => {
     const activeCell = getActiveCell();
     const scaleEl = document.getElementById('chartise-scale-mode');
@@ -487,6 +508,7 @@ async function bootstrap() {
             : (currentLocale === 'fa' ? 'مقیاس: عادی' : 'Scale: Regular');
       scaleEl.textContent = label;
     }
+    if (replayActive) { replayBanner(); return; }
     const active = getActiveSeries();
     if (active) {
       const cachedStatus = provider.getStatus(active.symbol, active.timeframe);

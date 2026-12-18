@@ -24,15 +24,16 @@ describe('ChartisePublicProvider', () => {
     expect(parseChartiseTimeframe('60')).toBe('1h');
     expect(parseChartiseTimeframe('240')).toBe('4h');
     expect(parseChartiseTimeframe('D')).toBe('1D');
-    expect(parseChartiseTimeframe('1W')).toBeNull();
-    expect(parseChartiseTimeframe('1M')).toBeNull();
+    expect(parseChartiseTimeframe('1W')).toBe('1W');
+    expect(parseChartiseTimeframe('1M')).toBe('1M');
+    expect(parseChartiseTimeframe('1m')).toBe('1m');
 
     expect(toChartiseTimeframe('15')).toBe('15m');
     expect(toVelaTimeframe('1h')).toBe('60');
     expect(toVelaTimeframe('1D')).toBe('D');
 
     const provider = new ChartisePublicProvider({ apiBase: 'https://app.chartise.com' });
-    await expect(provider.getBars('XAUUSD', '1W', { limit: 100 })).rejects.toSatisfy(isDataUnavailableError);
+    await expect(provider.getBars('XAUUSD', '2m', { limit: 100 })).rejects.toSatisfy(isDataUnavailableError);
   });
 
   it('maps freshness consistently across initial load and periodic updates', () => {
@@ -139,5 +140,27 @@ describe('ChartisePublicProvider', () => {
     expect(bars2).toHaveLength(1);
     expect(bars1[0]!.close).toBe(2662);
     expect(bars2[0]!.close).toBe(2662);
+  });
+});
+
+describe('public data regression', () => {
+  it('rejects malformed, unordered and duplicate historical candles', async () => {
+    const ts = Date.UTC(2026, 11, 14);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ success: true, bars: [
+      { timestamp: ts + 60_000, open: 100, high: 102, low: 99, close: 101 },
+      { timestamp: ts, open: 100, high: 'NaN', low: 99, close: 101 },
+      { timestamp: ts + 60_000, open: 100, high: 102, low: 99, close: 101 },
+      { timestamp: ts + 120_000, open: 100, high: 101, low: 102, close: 100 },
+      { timestamp: ts - 60_000, open: 100, high: 102, low: 99, close: 101 },
+    ] }) })));
+    try {
+      const p = new ChartisePublicProvider({ apiBase: 'https://app.chartise.com' });
+      const bars = await p.getBars('XAUUSD', '1', { limit: 100 });
+      expect(bars.map(b => b.time)).toEqual([ts - 60_000, ts + 60_000]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it('never silently changes an unsupported timeframe', () => {
+    expect(toChartiseTimeframe('2m')).toBeNull();
+    expect(toVelaTimeframe('2m')).toBeNull();
   });
 });

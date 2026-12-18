@@ -2,6 +2,22 @@
 
 All notable changes to Vela, newest first.
 
+## [Unreleased]
+
+### Added
+
+- Standalone Chartise Pine editor with an on-demand worker engine, local draft, compile feedback and a limit on active scripts.
+- Separate candle-based replay paper simulation, per-side commission and conservative stop/target priority.
+- Public source-export command and separate public-app license notice.
+
+### Fixed
+
+- Public chart panels mount after the workspace has an active cell.
+- Public market data rejects malformed candles, stale or crossed quotes and unsupported timeframes; polling shares a request budget and never invents calendar candles.
+- Symbol search and compare recognize plural stock/commodity classes and metals.
+- Guest paper trading uses fresh bid/ask, persists while the dock is closed, and pauses live simulation during replay.
+- The share action captures current state rather than a stale storage snapshot; replay does not display live watchlist prices.
+
 ## [0.11.2]
 
 ### Added

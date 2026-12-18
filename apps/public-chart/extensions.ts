@@ -6,6 +6,10 @@ import {
   type WidgetContext
 } from '../../src/plugin';
 import type { ChartisePublicProvider, ChartisePublicSymbolMeta } from './chartiseProvider';
+import type { WorkspaceWidgetContext } from '../../src/workspace';
+import { paperPnl, replayExit } from './paperMath';
+import type { OHLCV } from '../../src/core/model/ohlcv';
+import { isFreshQuote, type PublicQuote } from './marketData';
 
 const WATCH_KEY = 'chartise-public-market-watch-v1';
 const PAPER_KEY = 'chartise-public-paper-v1';
@@ -22,6 +26,7 @@ interface PaperPosition {
   stopLoss: number | null;
   takeProfit: number | null;
   openedAt: number;
+  feeBps?: number;
 }
 interface PendingOrder {
   id: string;
@@ -33,6 +38,7 @@ interface PendingOrder {
   stopLoss: number | null;
   takeProfit: number | null;
   createdAt: number;
+  feeBps?: number;
 }
 interface ClosedTrade extends PaperPosition {
   exitPrice: number;
@@ -107,32 +113,11 @@ function safeWrite(key: string, value: unknown): void {
   try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be disabled */ }
 }
 
-function createQuoteReader(apiBase: string) {
-  const cache = new Map<string, { at: number; price: number | null }>();
-  return async (symbol: string, maxAgeMs = 4_000): Promise<number | null> => {
-    const key = symbol.toUpperCase();
-    const cached = cache.get(key);
-    if (cached && Date.now() - cached.at < maxAgeMs) return cached.price;
-    try {
-      const response = await fetch(`${apiBase.replace(/\/+$/, '')}/api/v1/public/market-data/quote?symbol=${encodeURIComponent(key)}`);
-      if (!response.ok) throw new Error('quote unavailable');
-      const payload = await response.json();
-      const price = Number(payload?.bid ?? payload?.last ?? payload?.ask);
-      const value = payload?.success && Number.isFinite(price) && price > 0 ? price : null;
-      cache.set(key, { at: Date.now(), price: value });
-      return value;
-    } catch {
-      cache.set(key, { at: Date.now(), price: null });
-      return null;
-    }
-  };
-}
-
 const fmtPrice = (price: number | null | undefined): string =>
   price == null || !Number.isFinite(price) ? '—' : price.toLocaleString('en-US', { maximumFractionDigits: 6 });
 
-export function registerChartisePublicPanels(provider: ChartisePublicProvider, apiBase: string): () => void {
-  const readQuote = createQuoteReader(apiBase);
+export function registerChartisePublicPanels(provider: ChartisePublicProvider): () => void {
+  const readQuote = async (symbol: string, maxAgeMs = 5000) => provider.getQuote(symbol, maxAgeMs);
 
   registerIcon('chartise-market-watch', svg16('<path d="M2 3.5h12M2 8h8M2 12.5h6"/><circle cx="12" cy="11.5" r="2.2"/><path d="M13.6 13.1 15 14.5"/>'));
   registerIcon('chartise-paper-trading', svg16('<path d="M2 4.5h12v8H2z"/><path d="M5 2.5v2M11 2.5v2M4 8.5h3M4 10.5h6"/>'));
@@ -164,16 +149,67 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
 
       const catalogPromise = provider.loadCatalog();
       let symbols = safeRead<string[]>(WATCH_KEY, ['XAUUSD', 'EURUSD', 'BTCUSD', 'US30', 'NAS100']);
-      symbols = Array.isArray(symbols) ? [...new Set(symbols.map((s) => provider.resolveAlias(s)))].slice(0, 40) : ['XAUUSD', 'EURUSD', 'BTCUSD', 'US30', 'NAS100'];
-      let quotes = new Map<string, number | null>();
+      symbols = Array.isArray(symbols) ? [...new Set(symbols.filter(s => typeof s === "string").map((s) => provider.resolveAlias(s)))].slice(0, 20) : ['XAUUSD', 'EURUSD', 'BTCUSD', 'US30', 'NAS100'];
+      const listsKey = 'chartise-public-watchlists-v2';
+      type WatchList = { name: string; symbols: string[] };
+      const loaded = safeRead<WatchList[]>(listsKey, []);
+      const watchlists: WatchList[] = Array.isArray(loaded) ? loaded.filter(x => x && typeof x.name === 'string' && Array.isArray(x.symbols)).slice(0, 8).map(x => ({
+        name: x.name.slice(0, 40), symbols: [...new Set(x.symbols.filter(s => typeof s === 'string').map(s => provider.resolveAlias(s)))].slice(0, 20)
+      })) : [];
+      if (!watchlists.length) watchlists.push({ name: labels(ctx, 'Watchlist', 'دیده‌بان'), symbols });
+      let selectedList = 0;
+      symbols = watchlists[0]!.symbols;
+      let listRevision = 0;
+      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; safeWrite(listsKey, watchlists); };
+      const listPicker = doc.createElement('select');
+      listPicker.className = 'cp-select';
+      listPicker.setAttribute('aria-label', labels(ctx, 'Watchlists', 'دیده‌بان‌ها'));
+      const sort = doc.createElement('select');
+      sort.className = 'cp-select';
+      sort.setAttribute('aria-label', labels(ctx, 'Sort symbols', 'مرتب‌سازی نمادها'));
+      for (const [value, name] of [['manual', labels(ctx, 'Added order', 'ترتیب افزودن')], ['symbol', labels(ctx, 'Symbol A–Z', 'نام نماد')], ['spread', labels(ctx, 'Spread (low first)', 'اسپرد (کم به زیاد)')]] as const) {
+        const option = doc.createElement('option'); option.value = value; option.textContent = name; sort.append(option);
+      }
+      const renderLists = () => {
+        listPicker.replaceChildren(...watchlists.map((entry, i) => { const o = doc.createElement('option'); o.value = String(i); o.textContent = entry.name; return o; }));
+        listPicker.value = String(selectedList);
+      };
+      const switchList = () => { symbols = watchlists[selectedList]!.symbols; listRevision++; quotes.clear(); renderLists(); void renderRows(); void refreshQuotes(); };
+      listPicker.onchange = () => { saveLists(); selectedList = Number(listPicker.value); switchList(); };
+      sort.onchange = () => void renderRows();
+      const createList = makeButton(doc, '+', () => {
+        if (watchlists.length >= 8) { ctx.toast(labels(ctx, 'Maximum 8 lists.', 'حداکثر ۸ دیده‌بان.'), 'error'); return; }
+        const name = window.prompt(labels(ctx, 'Watchlist name', 'نام دیده‌بان'))?.trim().slice(0, 40);
+        if (!name || watchlists.some(x => x.name === name)) return;
+        saveLists(); watchlists.push({ name, symbols: [] }); selectedList = watchlists.length - 1; switchList(); saveLists();
+      });
+      createList.setAttribute('aria-label', labels(ctx, 'Create watchlist', 'ایجاد دیده‌بان'));
+      const deleteList = makeButton(doc, '×', () => {
+        if (watchlists.length < 2 || !window.confirm(labels(ctx, 'Delete this watchlist?', 'این دیده‌بان حذف شود؟'))) return;
+        watchlists.splice(selectedList, 1); selectedList = 0; switchList(); saveLists();
+      });
+      deleteList.setAttribute('aria-label', labels(ctx, 'Delete watchlist', 'حذف دیده‌بان'));
+      const listControls = doc.createElement('div'); listControls.className = 'cp-row'; listControls.append(listPicker, createList, deleteList);
+      root.prepend(listControls, sort); renderLists();
+      let quotes = new Map<string, PublicQuote | null>();
+      let watchBusy = false;
+      let watchOffset = 0;
+      const workspaceReplay = (ctx as WorkspaceWidgetContext).replay;
       let timer: ReturnType<typeof setInterval> | null = null;
       let disposed = false;
 
       const refreshQuotes = async () => {
-        const snapshot = [...symbols];
-        const next = new Map<string, number | null>();
-        await Promise.all(snapshot.map(async (symbol) => next.set(symbol, await readQuote(symbol, 15_000))));
+        if (watchBusy || disposed || workspaceReplay.state.active) return;
+        watchBusy = true;
+        const revision = listRevision;
+        const snapshot = [...symbols.slice(watchOffset), ...symbols.slice(0, watchOffset)];
+        watchOffset = (watchOffset + 6) % Math.max(symbols.length, 1);
+        const next = new Map<string, PublicQuote | null>();
+        try {
+          for (let i = 0; i < snapshot.length; i += 3) await Promise.all(snapshot.slice(i, i + 3).map(async (symbol) => next.set(symbol, await readQuote(symbol, 15_000))));
+        } finally { watchBusy = false; }
         if (disposed) return;
+        if (revision !== listRevision) { void refreshQuotes(); return; }
         quotes = next;
         renderRows();
       };
@@ -202,7 +238,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           row.addEventListener('click', () => {
             if (!symbols.includes(item.symbol) && symbols.length < 20) {
               symbols = [...symbols, item.symbol];
-              safeWrite(WATCH_KEY, symbols);
+              saveLists();
               search.value = '';
               suggestions.replaceChildren();
               renderRows();
@@ -229,7 +265,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           list.append(empty);
           return;
         }
-        for (const symbol of symbols) {
+        const sorted = [...symbols];
+        if (sort.value === 'symbol') sorted.sort((a,b) => a.localeCompare(b));
+        if (sort.value === 'spread' && !workspaceReplay.state.active) {
+          const spread = (symbol: string) => { const q = quotes.get(symbol); return q?.ask != null && q.bid != null && isFreshQuote(q) ? q.ask - q.bid : Infinity; };
+          sorted.sort((a,b) => spread(a) - spread(b));
+        }
+        for (const symbol of sorted) {
           const meta: ChartisePublicSymbolMeta | undefined = catalog.find((item) => item.symbol === symbol);
           const row = doc.createElement('div');
           row.className = 'cp-item';
@@ -246,18 +288,29 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           main.addEventListener('click', () => ctx.setSymbol(symbol));
           const price = doc.createElement('span');
           price.className = 'cp-price';
-          price.textContent = fmtPrice(quotes.get(symbol));
+          const quote = workspaceReplay.state.active ? null : quotes.get(symbol);
+          price.textContent = fmtPrice(quote?.bid ?? quote?.last) + (quote && !isFreshQuote(quote) ? ' · ' + labels(ctx, 'stale', 'قدیمی') : '');
+          const detail = doc.createElement('span');
+          detail.className = 'cp-desc';
+          detail.textContent = workspaceReplay.state.active ? labels(ctx, 'Live quotes hidden during replay', 'قیمت زنده در ریپلی مخفی است') : `Bid ${fmtPrice(quote?.bid)} · Ask ${fmtPrice(quote?.ask)} · Δ ${fmtPrice(quote?.bid != null && quote.ask != null ? quote.ask - quote.bid : null)}`;
+          detail.style.gridColumn = '1 / -1';
+          if (quote) {
+            price.title = `Bid ${fmtPrice(quote.bid)} · Ask ${fmtPrice(quote.ask)} · Spread ${fmtPrice(quote.bid != null && quote.ask != null ? quote.ask - quote.bid : null)} · ${new Date(quote.updatedAt).toLocaleString()}`;
+            if (!isFreshQuote(quote)) price.classList.add('cp-muted');
+          }
           const remove = makeButton(doc, '×', () => {
             symbols = symbols.filter((item) => item !== symbol);
-            safeWrite(WATCH_KEY, symbols);
+            saveLists();
             renderRows();
           }, 'cp-button-danger');
           remove.setAttribute('aria-label', labels(ctx, `Remove ${symbol}`, `حذف ${symbol}`));
-          row.append(main, price, remove);
+          row.append(main, price, remove, detail);
           list.append(row);
         }
       };
 
+      const offReplayStart = workspaceReplay.on('replay:start', () => void renderRows());
+      const offReplayEnd = workspaceReplay.on('replay:end', () => void refreshQuotes());
       search.addEventListener('input', () => void renderSuggestions());
       const offLocale = ctx.chart.on('locale:changed', () => {
         search.placeholder = labels(ctx, 'Search symbols', 'جستجوی نمادها');
@@ -284,6 +337,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         destroy() {
           disposed = true;
           offPanels();
+          offReplayStart(); offReplayEnd();
           offLocale();
           if (timer) clearInterval(timer);
         }
@@ -312,7 +366,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       date.type = 'datetime-local';
       const delay = doc.createElement('select');
       delay.className = 'cp-select';
-      for (const [ms, title] of [[2000, '0.5×'], [1000, '1×'], [500, '2×'], [250, '4×']]) {
+      for (const [ms, title] of ([[2000, '0.5×'], [1000, '1×'], [500, '2×'], [250, '4×'], [125, '8×']] as const)) {
         const option = doc.createElement('option');
         option.value = String(ms);
         option.textContent = title;
@@ -323,19 +377,19 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       const status = doc.createElement('div');
       status.className = 'cp-muted';
       const start = makeButton(doc, labels(ctx, 'Start from date', 'شروع از تاریخ'), () => void startReplay(), 'cp-button-primary');
-      const step = makeButton(doc, labels(ctx, 'Step', 'یک کندل جلو'), () => { ctx.chart.replay.step(); renderState(); });
+      const step = makeButton(doc, labels(ctx, 'Step', 'یک کندل جلو'), () => { (ctx as WorkspaceWidgetContext).replay.step(); renderState(); });
       const play = makeButton(doc, labels(ctx, 'Play', 'پخش'), () => {
-        const state = ctx.chart.replay.state;
-        if (state.playing) ctx.chart.replay.pause();
-        else ctx.chart.replay.play(Number(delay.value));
+        const state = (ctx as WorkspaceWidgetContext).replay.state;
+        if (state.playing) (ctx as WorkspaceWidgetContext).replay.pause();
+        else (ctx as WorkspaceWidgetContext).replay.play(Number(delay.value));
         renderState();
       });
-      const stop = makeButton(doc, labels(ctx, 'Stop', 'توقف'), () => { ctx.chart.replay.stop(); renderState(); }, 'cp-button-danger');
+      const stop = makeButton(doc, labels(ctx, 'Stop', 'توقف'), () => { (ctx as WorkspaceWidgetContext).replay.stop(); renderState(); }, 'cp-button-danger');
       controls.append(start, step, play, stop);
       root.append(range, date, delay, controls, status);
       body.replaceChildren(root);
 
-      const replay = () => ctx.chart.replay;
+      const replay = () => (ctx as WorkspaceWidgetContext).replay;
       let offChart: Array<() => void> = [];
       const renderState = () => {
         const state = replay().state;
@@ -359,15 +413,16 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         offLocale();
         offLocale = chart.on('locale:changed', renderState);
         offChart = [
-          chart.on('replay:start', renderState),
-          chart.on('replay:step', renderState),
-          chart.on('replay:play', renderState),
-          chart.on('replay:pause', renderState),
-          chart.on('replay:end', renderState),
+          replay().on('replay:start', renderState),
+          replay().on('replay:step', renderState),
+          replay().on('replay:play', renderState),
+          replay().on('replay:pause', renderState),
+          replay().on('replay:end', renderState),
           chart.on('market:changed', renderState)
         ];
         renderState();
       };
+      delay.addEventListener('change', () => { if (replay().state.playing) replay().play(Number(delay.value)); });
       const startReplay = async () => {
         const from = new Date(date.value).getTime();
         if (!Number.isFinite(from)) {
@@ -377,12 +432,12 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         start.disabled = true;
         try {
           await replay().start({ from });
-          status.textContent = labels(ctx, 'Replay ready.', 'ریپلی آماده است.');
+          renderState();
+          if (!replay().state.active) status.textContent = labels(ctx, 'No history available at the selected time.', 'داده تاریخی برای زمان انتخابی موجود نیست.');
         } catch (error) {
           status.textContent = error instanceof Error ? error.message : labels(ctx, 'Replay could not start.', 'ریپلی شروع نشد.');
         } finally {
           start.disabled = false;
-          renderState();
         }
       };
       bindChart(ctx.chart);
@@ -414,7 +469,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       root.className = 'cp-panel';
       const orderType = doc.createElement('select');
       orderType.className = 'cp-select';
-      for (const [value, title] of [['market', 'Market order'], ['limit', 'Limit order'], ['stop', 'Stop order']]) {
+      for (const [value, title] of ([['market', 'Market order'], ['limit', 'Limit order'], ['stop', 'Stop order']] as const)) {
         const option = doc.createElement('option');
         option.value = value;
         option.textContent = title;
@@ -432,6 +487,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       trigger.type = 'number';
       trigger.step = 'any';
       trigger.placeholder = labels(ctx, 'Limit / stop price', 'قیمت سفارش محدود/توقف');
+      const fees = doc.createElement('input');
+      fees.className = 'cp-input'; fees.type = 'number'; fees.min = '0'; fees.max = '1000'; fees.step = 'any'; fees.value = '0';
+      fees.title = labels(ctx, 'Commission (basis points per side)', 'کارمزد هر سمت (واحد پایه)');
+      fees.setAttribute('aria-label', fees.title);
       const sl = doc.createElement('input');
       sl.className = 'cp-input';
       sl.type = 'number';
@@ -454,7 +513,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       const submitShort = makeButton(doc, labels(ctx, 'Sell / Short', 'فروش / شورت'), () => void submit('short'));
       const controls = doc.createElement('div');
       controls.className = 'cp-grid';
-      controls.append(orderType, quantity, trigger, sl, tp);
+      controls.append(orderType, quantity, trigger, sl, tp, fees);
       const tradeButtons = doc.createElement('div');
       tradeButtons.className = 'cp-row';
       tradeButtons.append(submitLong, submitShort);
@@ -466,17 +525,27 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
       if (!Array.isArray(state.positions)) state.positions = [];
       if (!Array.isArray(state.pending)) state.pending = [];
       if (!Array.isArray(state.history)) state.history = [];
-      let marks = new Map<string, number | null>();
+      const liveState = state;
+      let inReplay = false;
+      let replayBar: OHLCV | null = null;
+      let replaySymbol = '';
+      let replayTimeframe = '';
+      let submitting = false;
+      let refreshing = false;
+      let generation = 0;
+      const replay = (ctx as WorkspaceWidgetContext).replay;
+      let marks = new Map<string, PublicQuote>();
       let timer: ReturnType<typeof setInterval> | null = null;
       let disposed = false;
 
       const pnlFor = (position: PaperPosition, price: number): number =>
-        (position.side === 'long' ? price - position.entryPrice : position.entryPrice - price) * position.quantity;
-      const persist = () => safeWrite(PAPER_KEY, state);
+        paperPnl(position.side, position.quantity, position.entryPrice, price, position.feeBps ?? 0);
+      const persist = () => { if (!inReplay) safeWrite(PAPER_KEY, state); };
       const closePosition = (position: PaperPosition, price: number, reason: string) => {
+        if (!state.positions.some(p => p.id === position.id)) return;
         const pnl = pnlFor(position, price);
         state.positions = state.positions.filter((item) => item.id !== position.id);
-        state.history = [{ ...position, exitPrice: price, closedAt: Date.now(), pnl, reason }, ...state.history].slice(0, 100);
+        state.history = [{ ...position, exitPrice: price, closedAt: inReplay ? replayBar!.time : Date.now(), pnl, reason }, ...state.history].slice(0, 100);
         persist();
       };
 
@@ -511,7 +580,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           positions.append(empty);
         }
         for (const position of state.positions) {
-          const mark = marks.get(position.symbol) ?? null;
+          const quote = marks.get(position.symbol);
+          const mark = inReplay ? (position.symbol === replaySymbol ? replayBar?.close ?? null : null) : isFreshQuote(quote ?? null) ? (position.side === 'long' ? quote!.bid : quote!.ask) : null;
           const pnl = mark == null ? null : pnlFor(position, mark);
           const row = doc.createElement('div');
           row.className = 'cp-item';
@@ -528,8 +598,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           result.className = `cp-price ${pnl == null ? '' : pnl >= 0 ? 'cp-positive' : 'cp-negative'}`;
           result.textContent = pnl == null ? '—' : `${pnl >= 0 ? '+' : ''}${fmtPrice(pnl)}`;
           const close = makeButton(doc, labels(ctx, 'Close', 'بستن'), () => {
-            if (mark != null) closePosition(position, mark, 'manual');
-            render();
+            const current = marks.get(position.symbol);
+            const closePrice = inReplay ? (position.symbol === replaySymbol ? replayBar?.close ?? null : null) : isFreshQuote(current ?? null) ? (position.side === 'long' ? current!.bid : current!.ask) : null;
+            if (closePrice != null) { closePosition(position, closePrice, 'manual'); render(); }
+            else status.textContent = labels(ctx, 'No fresh execution price.', 'قیمت معتبر برای بستن موجود نیست.');
           });
           row.append(main, result, close);
           positions.append(row);
@@ -575,16 +647,26 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           empty.textContent = labels(ctx, 'Closed trades will appear here.', 'معاملات بسته‌شده اینجا می‌آیند.');
           history.append(empty);
         }
-        status.textContent = labels(ctx, 'Paper data is saved in this browser. P/L is price difference × quantity, in the symbol quote units; fees and currency conversion are not included.', 'داده‌ها در همین مرورگر ذخیره می‌شوند. سود و زیان برابر اختلاف قیمت × حجم و برحسب واحد مظنهٔ نماد است؛ کارمزد و تبدیل ارز محاسبه نمی‌شود.');
+        status.textContent = inReplay
+          ? labels(ctx, 'Separate replay simulation. Step one candle before placing a market order. Uses revealed OHLC only; stop wins ambiguous bars. Live account is paused. Replay orders are session-only.', 'شبیه‌سازی مستقل ریپلی؛ پیش از سفارش بازار یک کندل جلو بروید. فقط OHLC آشکارشده؛ در کندل مبهم حد ضرر مقدم است. حساب زنده متوقف است و سفارش‌های ریپلی فقط در نشست فعلی هستند.')
+          : labels(ctx, 'Browser-only simulation, not a broker. Quantity in units, fee in basis points per side. P/L in symbol quote units; no conversion. Execution runs while page is open.', 'شبیه‌سازی مرورگری، نه کارگزاری. حجم به واحد و کارمزد به واحد پایه در هر سمت. سود و زیان در واحد مظنهٔ نماد؛ بدون تبدیل ارز. اجرا فقط در صفحه باز.');
       };
 
       const submit = async (side: Side) => {
+        if (submitting) return;
+        submitting = true;
+        submitLong.disabled = submitShort.disabled = true;
+        try {
+        const generationAtSubmit = generation;
+        const feeBps = Number(fees.value);
+        if (!Number.isFinite(feeBps) || feeBps < 0 || feeBps > 1000) { status.textContent = labels(ctx, 'Invalid commission.', 'کارمزد نامعتبر.'); return; }
         const qty = Number(quantity.value);
-        if (!Number.isFinite(qty) || qty <= 0) {
+        if (!Number.isFinite(qty) || qty <= 0 || qty > 1e9) {
           status.textContent = labels(ctx, 'Enter a quantity greater than zero.', 'حجم باید بیشتر از صفر باشد.');
           return;
         }
         const symbol = provider.resolveAlias(ctx.symbol);
+        if (inReplay && (symbol !== replaySymbol || ctx.chart.market.timeframe !== replayTimeframe || !replayBar)) { status.textContent = labels(ctx, 'Step one candle in the original replay market first.', 'ابتدا در بازار اصلی ریپلی یک کندل جلو بروید.'); return; }
         if (state.positions.length + state.pending.length >= 20) {
           status.textContent = labels(ctx, 'The paper account is limited to 20 active orders or positions.', 'حساب پیپر حداکثر ۲۰ سفارش یا موقعیت فعال دارد.');
           return;
@@ -604,41 +686,54 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           status.textContent = labels(ctx, 'Enter a valid trigger price.', 'قیمت فعال‌سازی معتبر وارد کنید.');
           return;
         }
-        const id = `paper-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        if ((stopLoss != null && stopLoss <= 0) || (takeProfit != null && takeProfit <= 0)) { status.textContent = labels(ctx, 'Stops must be positive.', 'حد سود و ضرر باید مثبت باشند.'); return; }
+        const validStops = (entry: number) => (stopLoss == null || (side === 'long' ? stopLoss < entry : stopLoss > entry)) && (takeProfit == null || (side === 'long' ? takeProfit > entry : takeProfit < entry));
+        if (selectedType !== 'market' && !validStops(triggerPrice)) { status.textContent = labels(ctx, 'Invalid stop or target for this side.', 'حد سود یا ضرر نامعتبر است.'); return; }
+        const id = crypto.randomUUID();
         if (selectedType === 'market') {
-          const price = await readQuote(symbol, 0);
+          const quote = inReplay ? null : await readQuote(symbol, 0);
+          if (disposed || generationAtSubmit !== generation || provider.resolveAlias(ctx.symbol) !== symbol) return;
+          const price = inReplay ? replayBar?.close ?? null : isFreshQuote(quote) ? (side === 'long' ? quote.ask : quote.bid) : null;
           if (price == null) {
             status.textContent = labels(ctx, 'No quote is available for this symbol.', 'برای این نماد مظنه‌ای دریافت نشد.');
             return;
           }
+          if (!validStops(price)) { status.textContent = labels(ctx, 'Invalid stop or target for this side.', 'حد سود یا ضرر نامعتبر است.'); return; }
           state.positions = [...state.positions, {
-            id, symbol, side, quantity: qty, entryPrice: price, stopLoss, takeProfit, openedAt: Date.now()
+            id, symbol, side, quantity: qty, entryPrice: price, stopLoss, takeProfit, feeBps, openedAt: inReplay ? replayBar!.time : Date.now()
           }];
-          marks.set(symbol, price);
+          if (quote) marks.set(symbol, quote);
           persist();
           render();
           return;
         }
         state.pending = [...state.pending, {
           id, symbol, side, type: selectedType,
-          quantity: qty, triggerPrice, stopLoss, takeProfit, createdAt: Date.now()
+          quantity: qty, triggerPrice, stopLoss, takeProfit, feeBps, createdAt: inReplay ? replayBar!.time : Date.now()
         }];
         persist();
         trigger.value = '';
         render();
+        } finally { submitting = false; submitLong.disabled = submitShort.disabled = false; }
       };
 
       const refreshMarks = async () => {
+        if (refreshing || inReplay || disposed) return;
+        refreshing = true;
+        const generationAtRefresh = generation;
+        try {
         const symbols = [...new Set([
           ...state.positions.map((item) => item.symbol),
           ...state.pending.map((item) => item.symbol)
         ])];
         if (!symbols.length) return;
-        const next = await Promise.all(symbols.map(async (symbol) => [symbol, await readQuote(symbol, 0)] as const));
-        if (disposed) return;
-        for (const [symbol, price] of next) if (price != null) marks.set(symbol, price);
+        const next: Array<readonly [string, PublicQuote | null]> = [];
+        for (let i = 0; i < symbols.length; i += 3) next.push(...await Promise.all(symbols.slice(i, i + 3).map(async (symbol) => [symbol, await readQuote(symbol, 0)] as const)));
+        if (disposed || inReplay || generationAtRefresh !== generation) return;
+        for (const [symbol, quote] of next) { if (isFreshQuote(quote)) marks.set(symbol, quote); else marks.delete(symbol); }
         for (const order of [...state.pending]) {
-          const price = marks.get(order.symbol);
+          const quote = marks.get(order.symbol);
+          const price = isFreshQuote(quote ?? null) ? (order.side === 'long' ? quote!.ask : quote!.bid) : null;
           if (price == null) continue;
           const shouldFill =
             order.type === 'limit'
@@ -648,11 +743,12 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
           state.pending = state.pending.filter((item) => item.id !== order.id);
           state.positions = [...state.positions, {
             id: order.id, symbol: order.symbol, side: order.side, quantity: order.quantity,
-            entryPrice: price, stopLoss: order.stopLoss, takeProfit: order.takeProfit, openedAt: Date.now()
+            entryPrice: price, stopLoss: order.stopLoss, takeProfit: order.takeProfit, feeBps: order.feeBps, openedAt: Date.now()
           }];
         }
         for (const position of [...state.positions]) {
-          const price = marks.get(position.symbol);
+          const quote = marks.get(position.symbol);
+          const price = isFreshQuote(quote ?? null) ? (position.side === 'long' ? quote!.bid : quote!.ask) : null;
           if (price == null) continue;
           const stopped = position.side === 'long'
             ? position.stopLoss != null && price <= position.stopLoss
@@ -664,27 +760,66 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, a
         }
         persist();
         render();
+        } finally { refreshing = false; }
       };
 
-      const refreshTimer = () => {
-        const open = ctx.panels.openId() === 'chartise-paper-trading';
-        if (open && !timer) {
-          timer = setInterval(() => void refreshMarks(), 15_000);
-          void refreshMarks();
-        } else if (!open && timer) {
-          clearInterval(timer);
-          timer = null;
-        }
+      const startReplayPaper = () => {
+        generation++;
+        inReplay = true;
+        state = { positions: [], pending: [], history: [] };
+        replayBar = null;
+        replaySymbol = provider.resolveAlias(ctx.symbol);
+        replayTimeframe = ctx.chart.market.timeframe ?? '';
+        render();
       };
-      const offPanels = ctx.panels.onDidChange(refreshTimer);
+      const endReplayPaper = () => {
+        generation++;
+        inReplay = false;
+        replayBar = null;
+        state = liveState;
+        marks.clear();
+        render();
+        void refreshMarks();
+      };
+      let offBar = () => {};
+      const bindReplayChart = (chart: typeof ctx.chart) => {
+        offBar();
+        let revealed: OHLCV | null = null;
+        const off = chart.on('bar', bar => { if (inReplay && chart.replay.state.active) revealed = bar; });
+        const stepOff = chart.on('replay:step', event => {
+          if (!inReplay || !revealed || revealed.time !== event.cursorTime || provider.resolveAlias(ctx.symbol) !== replaySymbol || chart.market.timeframe !== replayTimeframe || (replayBar && revealed.time <= replayBar.time)) return;
+          const bar = revealed;
+          replayBar = bar;
+          for (const pos of [...state.positions]) {
+            if (pos.openedAt >= bar.time) continue;
+            const exit = replayExit(pos.side, bar, pos.stopLoss, pos.takeProfit);
+            if (exit) closePosition(pos, exit.price, exit.reason);
+          }
+          // Pending fills use the next revealed candle close, not its unseen intra-bar path.
+          for (const order of [...state.pending]) {
+            const price = bar.close;
+            const hit = order.type === 'limit' ? (order.side === 'long' ? price <= order.triggerPrice : price >= order.triggerPrice) : (order.side === 'long' ? price >= order.triggerPrice : price <= order.triggerPrice);
+            if (!hit || order.createdAt >= bar.time) continue;
+            state.pending = state.pending.filter(p => p.id !== order.id);
+            state.positions.push({ ...order, openedAt: bar.time, entryPrice: price });
+          }
+          render();
+        });
+        offBar = () => { off(); stepOff(); };
+      };
+      const offStart = replay.on('replay:start', startReplayPaper);
+      const offEnd = replay.on('replay:end', endReplayPaper);
+      bindReplayChart(ctx.chart);
+      timer = setInterval(() => void refreshMarks(), 15_000);
+      void refreshMarks();
       const offLocale = ctx.chart.on('locale:changed', render);
-      refreshTimer();
       render();
       return {
+        onChart: bindReplayChart,
         onOpen() { void refreshMarks(); },
         destroy() {
           disposed = true;
-          offPanels();
+          offStart(); offEnd(); offBar();
           offLocale();
           if (timer) clearInterval(timer);
         }

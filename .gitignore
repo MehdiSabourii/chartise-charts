@@ -6,3 +6,4 @@ packages/vela-ui/registry/
 *.log
 .env.local
 .DS_Store
+dist-public/

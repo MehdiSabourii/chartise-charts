@@ -50,11 +50,11 @@ const TABS: ReadonlyArray<{ id: SymbolTab; label: MessageDescriptor }> = [
 const TAB_TYPES: Readonly<Record<Exclude<SymbolTab, 'all'>, readonly string[]>> = {
     indices: ['indices', 'index'],
     crypto: ['crypto'],
-    stocks: ['stock'],
+    stocks: ['stock', 'stocks'],
     etfs: ['etf'],
     futures: ['futures', 'root'],
     forex: ['forex'],
-    commodities: ['commodity'],
+    commodities: ['commodity', 'commodities', 'metal', 'metals'],
 };
 
 const PLACEMENTS: ReadonlyArray<{ id: ComparePlacement; label: MessageDescriptor }> = [

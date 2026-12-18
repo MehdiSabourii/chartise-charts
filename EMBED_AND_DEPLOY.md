@@ -50,3 +50,25 @@ add_header Content-Security-Policy "frame-ancestors 'self' https://chartise.com 
 add_header X-Content-Type-Options "nosniff" always;
 ```
 (Do NOT set `X-Frame-Options: DENY` or `SAMEORIGIN`, otherwise `chartise.com/chart` cannot embed the chart.)
+
+## 5. PineTS and corresponding source (release gate)
+The standalone app uses the pinned `@luxalgo/vela-pinets@0.3.6` and
+`pinets@0.13.1` under AGPL-3.0-only. The upstream Vela core retains its
+Apache-2.0 notices. The editor loads PineTS only on demand; permit Blob web
+workers in the production CSP (`worker-src 'self' blob:`).
+
+Before publishing a new release, run `npm run build:public` from the exact clean
+Git checkout used for the build. It invokes `npm run public:source` automatically.
+This exports the app and core source and build files to
+`dist-public/licenses/chartise-public-source.tar.gz`. Verify and publish the
+corresponding upstream dependency source revisions as well, and confirm the
+published archive is reachable from the footer. Do not deploy the combined
+app until this source availability requirement is satisfied.
+
+## 6. Simulation limitations
+Paper fills are simulated in the browser, with bid/ask for live entries/exits,
+a configurable per-side commission (basis points), and P/L in each symbol's
+quote units. No real brokerage, margin account or currency conversion is provided.
+The replay account is separate and session-only; only revealed candles drive
+its fills. Stops use conservative OHLC handling, with stop priority on ambiguous
+bars. Live paper execution is paused during replay or when the page is closed.

@@ -1,0 +1,10 @@
+{
+  "name": "@chartise/public-charts",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "@luxalgo/vela-pinets": "0.3.6",
+    "pinets": "0.13.1"
+  }
+}

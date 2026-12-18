@@ -6,6 +6,7 @@ export default defineConfig({
   root: path.resolve(__dirname, 'apps/public-chart'),
   base: './',
   plugins: [velaUiSource()],
+  resolve: { alias: [{ find: /^@luxalgo\/vela\/plugin$/, replacement: path.resolve(__dirname, "src/plugin.ts") }] },
   server: {
     port: 5195,
     strictPort: true

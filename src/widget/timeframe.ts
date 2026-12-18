@@ -78,6 +78,7 @@ const UNIT_MINUTES: Record<Exclude<TimeUnitKey, 'S'>, number> = {
 function canonicalFor(key: UnitKey, count: number): string {
     if (key === 'T') return `${count}T`;
     if (key === 'S') return `${count}S`;
+    if (key === 'M' && count === 1) return 'M';
     return `${count * UNIT_MINUTES[key]}`;
 }
 
@@ -104,7 +105,7 @@ export function parseTimeframe(text: string, i18n?: Translator | null): ParsedTi
     if (!m) return { valid: false };
 
     const numStr = m[1] ?? '';
-    const key = unitKey((m[2] ?? '').toUpperCase());
+    const key = m[2] === 'm' ? 'MIN' : unitKey((m[2] ?? '').toUpperCase());
     if (key === null) return { valid: false };
     // A bare unit with no number means "1 of it"; a bare number needs its digits.
     if (numStr === '' && key === 'MIN') return { valid: false };

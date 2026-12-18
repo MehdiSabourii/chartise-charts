@@ -104,11 +104,12 @@
     "lint": "eslint . && node scripts/lint-css.mjs",
     "playground": "vite",
     "dev:public": "vite --config vite.public.config.ts",
-    "build:public": "vite build --config vite.public.config.ts",
+    "build:public": "vite build --config vite.public.config.ts && npm run public:source",
     "i18n:extract": "node scripts/i18n-extract.mjs",
     "i18n:check": "node scripts/i18n-extract.mjs --check",
     "lint:css": "node scripts/lint-css.mjs",
-    "new-component": "node packages/vela-ui/scripts/new-component.mjs"
+    "new-component": "node packages/vela-ui/scripts/new-component.mjs",
+    "public:source": "node scripts/public-source.mjs"
   },
   "devDependencies": {
     "eslint": "^9.0.0",
@@ -130,6 +131,7 @@
     "npm:@luxalgo/vela-ui"
   ],
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/public-chart"
   ]
 }

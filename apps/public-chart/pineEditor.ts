@@ -1,3 +1,4 @@
+import type { SyncStorage } from './cloud';
 import { msg } from '../../src/core/i18n/message';
 import { registerIcon, svg16 } from '../../src/core/icons';
 import type { Vela } from '../../src/Vela';
@@ -41,7 +42,7 @@ export function registerPinePersistence(): void {
   });
 }
 
-export function registerPineEditor(): void {
+export function registerPineEditor(preferences:SyncStorage,cloud:boolean): void {
   registerIcon('chartise-pine', svg16('<path d="m6 4-4 4 4 4m4-8 4 4-4 4M9 2 7 14"/>'));
   registerSidePanel({
     id: 'chartise-pine-editor',
@@ -63,7 +64,7 @@ export function registerPineEditor(): void {
       source.spellcheck = false;
       source.maxLength = MAX_SOURCE;
       source.style.cssText = 'min-height:180px;flex:1;resize:vertical;font:13px/1.6 monospace;white-space:pre;tab-size:4';
-      try { source.value = localStorage.getItem(DRAFT_KEY) ?? ''; } catch { /* unavailable */ }
+      try { source.value = preferences.get(DRAFT_KEY) ?? ''; } catch { /* unavailable */ }
       const note = doc.createElement('p');
       note.className = 'cp-muted';
       note.textContent = tr('PineTS compatibility varies by Pine version and function. Scripts execute in a worker; no TradingView library imports or guaranteed parity.', 'سازگاری PineTS به نسخه و توابع اسکریپت بستگی دارد. اجرا در Worker است؛ کتابخانه‌های TradingView و سازگاری کامل تضمین نشده‌اند.');
@@ -79,8 +80,8 @@ export function registerPineEditor(): void {
       save.textContent = tr('Save draft', 'ذخیره پیش‌نویس');
       save.onclick = () => {
         try {
-          localStorage.setItem(DRAFT_KEY, source.value);
-          status.textContent = tr('Saved in this browser.', 'در همین مرورگر ذخیره شد.');
+          preferences.set(DRAFT_KEY, source.value);
+          status.textContent = cloud?tr('Cloud save queued; check account status.','ذخیره ابری در صف؛ وضعیت حساب را بررسی کنید.'):tr('Saved in this browser.', 'در همین مرورگر ذخیره شد.');
         } catch { status.textContent = tr('Could not save draft.', 'ذخیره پیش‌نویس ناموفق بود.'); }
       };
       const example = doc.createElement('button');

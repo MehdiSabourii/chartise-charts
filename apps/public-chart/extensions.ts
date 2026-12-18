@@ -1,3 +1,4 @@
+import { deviceStorage, type SyncStorage } from './cloud';
 import { msg } from '../../src/core/i18n/message';
 import { registerIcon, svg16 } from '../../src/core/icons';
 import {
@@ -66,23 +67,29 @@ function makeButton(doc: Document, text: string, onClick: () => void, kind = '')
   return el;
 }
 
-function safeRead<T>(key: string, fallback: T): T {
+function safeRead<T>(key: string, fallback: T, storage: Pick<Storage,'getItem'> = window.localStorage): T {
   try {
-    const value = window.localStorage.getItem(key);
+    const value = storage.getItem(key);
     return value ? JSON.parse(value) as T : fallback;
   } catch {
     return fallback;
   }
 }
 
-function safeWrite(key: string, value: unknown): void {
-  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be disabled */ }
+function safeWrite(key: string, value: unknown, storage: Pick<Storage,'setItem'> = window.localStorage): void {
+  try { storage.setItem(key, JSON.stringify(value)); } catch { /* storage may be disabled */ }
 }
 
 const fmtPrice = (price: number | null | undefined): string =>
   price == null || !Number.isFinite(price) ? '—' : price.toLocaleString('en-US', { maximumFractionDigits: 6 });
 
-export function registerChartisePublicPanels(provider: ChartisePublicProvider): () => void {
+export function registerChartisePublicPanels(provider: ChartisePublicProvider, preferences:SyncStorage, userId:string|null): () => void {
+  const personalDevice=deviceStorage(userId);
+  const preferenceIO={getItem:(key:string)=>preferences.get(key),setItem:(key:string,value:string)=>preferences.set(key,value)};
+  const readPreference=<T>(key:string,fallback:T)=>safeRead(key,fallback,preferenceIO);
+  const writePreference=(key:string,value:unknown)=>safeWrite(key,value,preferenceIO);
+  const readPaper=<T>(key:string,fallback:T)=>safeRead(key,fallback,key===REPLAY_PAPER_KEY?preferenceIO:personalDevice);
+
   const readQuote = async (symbol: string, maxAgeMs = 5000) => provider.getQuote(symbol, maxAgeMs);
 
   registerIcon('chartise-market-watch', svg16('<path d="M2 3.5h12M2 8h8M2 12.5h6"/><circle cx="12" cy="11.5" r="2.2"/><path d="M13.6 13.1 15 14.5"/>'));
@@ -114,11 +121,11 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       body.replaceChildren(root);
 
       const catalogPromise = provider.loadCatalog();
-      let symbols = safeRead<string[]>(WATCH_KEY, ['XAUUSD', 'EURUSD', 'BTCUSD', 'US30', 'NAS100']);
+      let symbols = readPreference<string[]>(WATCH_KEY, ['XAUUSD', 'EURUSD', 'BTCUSD', 'US30', 'NAS100']);
       symbols = Array.isArray(symbols) ? [...new Set(symbols.filter(s => typeof s === "string").map((s) => provider.resolveAlias(s)))].slice(0, 20) : ['XAUUSD', 'EURUSD', 'BTCUSD', 'US30', 'NAS100'];
       const listsKey = 'chartise-public-watchlists-v2';
       type WatchList = { name: string; symbols: string[] };
-      const loaded = safeRead<WatchList[]>(listsKey, []);
+      const loaded = readPreference<WatchList[]>(listsKey, []);
       const watchlists: WatchList[] = Array.isArray(loaded) ? loaded.filter(x => x && typeof x.name === 'string' && Array.isArray(x.symbols)).slice(0, 8).map(x => ({
         name: x.name.slice(0, 40), symbols: [...new Set(x.symbols.filter(s => typeof s === 'string').map(s => provider.resolveAlias(s)))].slice(0, 20)
       })) : [];
@@ -126,7 +133,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       let selectedList = 0;
       symbols = watchlists[0]!.symbols;
       let listRevision = 0;
-      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; safeWrite(listsKey, watchlists); };
+      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; writePreference(listsKey, watchlists); };
       const listPicker = doc.createElement('select');
       listPicker.className = 'cp-select';
       listPicker.setAttribute('aria-label', labels(ctx, 'Watchlists', 'دیده‌بان‌ها'));
@@ -421,7 +428,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
 
   const unregisterPaper = registerSidePanel({
     id: 'chartise-paper-trading',
-    title: msg('chartise.paper.title', 'Paper Trading'),
+    title: userId ? msg('chartise.paper.localTitle','Local Paper & Replay') : msg('chartise.paper.title', 'Paper Trading'),
     icon: 'chartise-paper-trading',
     order: 22,
     width: 360,
@@ -516,10 +523,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       root.append(accountSummary, settings, reset, controls, tradeButtons, status, accountNote, positions, pending, history, replayResult);
       body.replaceChildren(root);
 
-      let liveState = restorePaperAccount(safeRead<unknown>(PAPER_KEY, null));
+      let liveState = restorePaperAccount(readPaper<unknown>(PAPER_KEY, null));
       let state = liveState;
       initialBalance.value = String(state.initialBalance); leverage.value = String(state.leverage);
-      let lastReplay: PaperAccount | null = safeRead<PaperAccount | null>(REPLAY_PAPER_KEY, null);
+      let lastReplay: PaperAccount | null = readPaper<PaperAccount | null>(REPLAY_PAPER_KEY, null);
       if (lastReplay) lastReplay = restorePaperAccount(lastReplay);
       let inReplay = false;
       let replayBar: OHLCV | null = null;
@@ -540,7 +547,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
         return false;
       };
       const savePaper = (key: string, value: PaperAccount) => {
-        try { localStorage.setItem(key, JSON.stringify(value)); }
+        try { if(key===REPLAY_PAPER_KEY)preferences.set(key,JSON.stringify(value));else personalDevice.setItem(key, JSON.stringify(value)); }
         catch { writable = false; canWrite(); }
       };
 
@@ -881,15 +888,15 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider): 
       bindReplayChart(ctx.chart);
       timer = setInterval(() => void refreshMarks(), 15_000);
       if (navigator.locks) {
-        void navigator.locks.request(PAPER_KEY, {ifAvailable:true}, async lock => {
+        void navigator.locks.request(userId?'chartise-paper:'+userId:PAPER_KEY, {ifAvailable:true}, async lock => {
           if (!lock || disposed) { if (!disposed) { canWrite(); render(); } return; }
           try {
             // Validate persistent storage before enabling mutations.
-            localStorage.setItem(PAPER_KEY + ':probe', '1'); localStorage.removeItem(PAPER_KEY + ':probe');
+            personalDevice.setItem(PAPER_KEY + ':probe', '1'); personalDevice.removeItem(PAPER_KEY + ':probe');
             writable = true;
-            liveState = restorePaperAccount(safeRead<unknown>(PAPER_KEY, null));
+            liveState = restorePaperAccount(readPaper<unknown>(PAPER_KEY, null));
             if (!inReplay) { state = liveState; initialBalance.value = String(state.initialBalance); leverage.value = String(state.leverage); }
-            status.textContent = safeRead<unknown>('chartise-public-paper-v1', null) ? labels(ctx, 'Legacy quote-unit orders were kept separately, not converted to USD.', 'سفارش‌های قدیمی بر حسب ارز مظنه جداگانه حفظ شدند و به دلار تبدیل نشده‌اند.') : '';
+            status.textContent = readPaper<unknown>('chartise-public-paper-v1', null) ? labels(ctx, 'Legacy quote-unit orders were kept separately, not converted to USD.', 'سفارش‌های قدیمی بر حسب ارز مظنه جداگانه حفظ شدند و به دلار تبدیل نشده‌اند.') : '';
             render(); void refreshMarks();
             await new Promise<void>(resolve => { releaseLease = resolve; });
           } catch { writable = false; canWrite(); render(); }

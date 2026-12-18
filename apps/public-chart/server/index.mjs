@@ -1,0 +1,22 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { openStore } from './store.mjs';
+import { makeMarketSource,createAlertWorker } from './market.mjs';
+import { createChartServer } from './http.mjs';
+import { createPaperService } from './paper.mjs';
+
+const chartOrigin=process.env.CHART_ORIGIN||'https://chart.chartise.com';
+const tradeOrigin=process.env.CHART_TRADE_ORIGIN||'https://app.chartise.com';
+const path=process.env.CHART_DB_PATH||'./data/chartise.sqlite';
+if(!process.env.CHARTISE_SSO_ISSUER_SECRET||!process.env.CHARTISE_SSO_CLIENT_SECRET)throw new Error('Configure dedicated SSO secrets before starting');
+mkdirSync(dirname(path),{recursive:true,mode:0o700});
+process.umask(0o077);
+const store=openStore(path);
+const market=makeMarketSource(tradeOrigin);
+const paper=createPaperService(store,market);
+const server=createChartServer({store,market,paper,chartOrigin,tradeOrigin,issuerSecret:process.env.CHARTISE_SSO_ISSUER_SECRET,clientSecret:process.env.CHARTISE_SSO_CLIENT_SECRET});
+const worker=createAlertWorker(store,market,{paper});
+const port=Number(process.env.CHART_API_PORT||5210);
+if(!Number.isInteger(port)||port<1024||port>65535)throw new Error('Invalid CHART_API_PORT');
+server.listen(port,'127.0.0.1',()=>{console.log('Chart API listening on loopback');worker.start();});
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,()=>{worker.stop();server.close(()=>process.exit(0));setTimeout(()=>process.exit(1),20000).unref();});

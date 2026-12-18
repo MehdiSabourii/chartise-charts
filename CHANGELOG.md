@@ -6,6 +6,8 @@ All notable changes to Vela, newest first.
 
 ### Added
 
+- **Chartise account and cloud documents.** Sign in with a linked platform session, sync layouts and watchlists between devices, and recover changes without silently overwriting newer documents.
+- **Server price alerts and paper accounts.** Record sampled price alerts and manage a shared virtual USD ledger while the browser is closed, using fresh reference quotes only.
 - **Virtual USD paper accounts.** Configure initial capital and leverage, reserve margin for pending orders, reconcile fees and realized results, and inspect open equity with fresh prices. Replay accounts retain their separate results.
 - **Strategy Tester.** Inspect the Pine engine’s actual strategy metrics and export its trade ledger.
 - Standalone Chartise Pine editor with an on-demand worker engine, local draft, compile feedback and a limit on active scripts.

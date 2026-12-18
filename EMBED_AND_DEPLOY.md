@@ -66,9 +66,90 @@ published archive is reachable from the footer. Do not deploy the combined
 app until this source availability requirement is satisfied.
 
 ## 6. Simulation limitations
-Paper fills are simulated in the browser, with bid/ask for live entries/exits,
-a configurable per-side commission (basis points), and P/L in each symbol's
-quote units. No real brokerage, margin account or currency conversion is provided.
-The replay account is separate and session-only; only revealed candles drive
-its fills. Stops use conservative OHLC handling, with stop priority on ambiguous
-bars. Live paper execution is paused during replay or when the page is closed.
+Guest paper fills are simulated in the browser using fresh bid/ask, configurable
+per-side commission, virtual margin and USD conversion when rates are available.
+The separate browser replay account is driven only by revealed candles; stops
+use conservative OHLC handling, with stop priority on ambiguous bars. Browser
+live execution pauses during replay or when the page is closed. Signed-in users
+can additionally use a separate persistent server account (see below). Neither
+account submits real brokerage orders; sampled fills may differ from actual
+market execution.
+
+## Authenticated chart service
+
+The public chart continues to work without the service. Authenticated cloud documents,
+server price alerts and the shared virtual account require the separate Node 24 API.
+The existing local paper/replay panel is independent and remains available to guests.
+Do not place platform JWTs, the platform JWT secret, or service credentials in the
+static build. The two chart service secrets must be independently generated 32-byte
+base64url values, provisioned only on the two cooperating servers.
+
+### Service configuration
+
+On the chart host, configure the following in a protected environment (not in Git):
+
+- `CHART_ORIGIN=https://chart.chartise.com`
+- `CHART_TRADE_ORIGIN=https://app.chartise.com`
+- `CHART_API_PORT=5210` (loopback only)
+- `CHART_DB_PATH=/var/lib/chartise-charts/chartise.sqlite`
+- `CHARTISE_SSO_ISSUER_SECRET` and `CHARTISE_SSO_CLIENT_SECRET` (distinct secret values; configure the same pair on the platform API)
+
+Run `npm run test:public-server` with Node 24 before deployment. Start the server
+with `npm run start:public-server` under a dedicated non-root service account with
+write access only to its private data directory. Back up the SQLite database using
+its online backup facility or a stopped service; do not copy only the main file
+while WAL mode is active. Run one worker instance against the database. Do not
+share the database with the platform or with multiple chart worker instances.
+
+Add a location to the existing chart virtual host, without changing the platform
+virtual host or its unrelated network services:
+
+```nginx
+location ^~ /api/chart/ {
+    proxy_pass http://127.0.0.1:5210;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Origin $http_origin;
+    proxy_read_timeout 20s;
+    client_max_body_size 1m;
+    proxy_cache off;
+}
+```
+
+The platform must provide `GET/POST /api/v1/chart-sso` using its canonical
+session validator. GET authorizes the browser; it sends only the stable user and
+session identifiers and an independent one-time completion proof to the chart
+API through the protected backchannel. The callback requires both that proof and
+the initiating chart browser cookie; the state alone cannot authorize a session.
+Configure access logs to omit query strings on both SSO paths. POST is
+server-only session revalidation. Both hosts must use HTTPS. Chart cookies are
+host-only, Secure, HttpOnly and SameSite=Lax. Cloud writes validate the request
+origin, authenticated account and document version. The bridge is first-party
+SSO, not a general OAuth or OpenID Connect provider.
+
+### Operational behavior
+
+- Keep the chart API's database, secret configuration and backups independent of
+  the trading platform. The chart service does not query the platform database.
+- Alerts are one-time sampled above/below/cross conditions. Events persist in
+  the chart inbox; no email, push or Telegram messages are sent by this service.
+- Server paper trading uses fresh bid/ask and explicit currency conversion;
+  order execution is sampled, not tick-accurate or broker execution. Active
+  server orders continue when the browser is closed, including while a separate
+  local replay is open. Missing or stale quotes never execute orders.
+- The service polls with a bounded 96-request/minute budget and at most 24
+  distinct simultaneously monitored market/FX symbols across alerts and virtual
+  positions. Capacity is explicitly rejected. Scale the feed and worker topology
+  before increasing these limits.
+- Cloud documents use per-document optimistic revisions. A conflict requires
+  manual resolution; the browser can export its unsaved draft before reloading.
+- Without the linked platform route and configured secrets, the guest chart is
+  still usable, but account features must be treated as unavailable.
+
+Before enabling authenticated features, test actual cross-domain sign-in from an
+existing and a new platform session, two-account data isolation, a revoked
+platform session, browser logout, cloud conflict, worker restart with an active
+alert/order, and fresh real-market quotes. No production deployment is implied
+by a passing local test.

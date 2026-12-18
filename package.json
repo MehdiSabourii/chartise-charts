@@ -109,7 +109,9 @@
     "i18n:check": "node scripts/i18n-extract.mjs --check",
     "lint:css": "node scripts/lint-css.mjs",
     "new-component": "node packages/vela-ui/scripts/new-component.mjs",
-    "public:source": "node scripts/public-source.mjs"
+    "public:source": "node scripts/public-source.mjs",
+    "test:public-server": "node --test apps/public-chart/server/server-check.mjs",
+    "start:public-server": "node apps/public-chart/server/index.mjs"
   },
   "devDependencies": {
     "eslint": "^9.0.0",

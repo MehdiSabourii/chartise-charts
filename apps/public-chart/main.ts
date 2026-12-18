@@ -1,3 +1,5 @@
+import { ChartCloud, browserPreferences } from './cloud';
+import { registerAccountPanels } from './accountPanel';
 import { registerStrategyTester } from './strategyTester';
 import { registerPineEditor, registerPinePersistence } from './pineEditor';
 import { VelaWorkspace } from '../../src/workspace';
@@ -242,9 +244,13 @@ async function bootstrap() {
   const isSharedPreview = Boolean(sharedSnapshotJson);
 
   const localGuestStorage = createChartiseGuestStorage();
-  const activeStorage = sharedSnapshotJson
-    ? createReadOnlySharedStorage(sharedSnapshotJson)
-    : localGuestStorage;
+  const rawPreferences = browserPreferences();
+  const guestDocuments:WidgetStorage = {
+    get:key=>key===PERSIST_KEY?localGuestStorage.get(key):rawPreferences.get(key),
+    set:(key,value)=>key===PERSIST_KEY?localGuestStorage.set(key,value):rawPreferences.set(key,value)
+  };
+  const cloudPromise = isEmbed?Promise.resolve(ChartCloud.guest()):ChartCloud.connect();
+
 
   let getActiveSeries = (): { symbol: string; timeframe: string } | null => null;
   let replayActive = false;
@@ -262,7 +268,20 @@ async function bootstrap() {
     }
   });
 
-  await provider.loadCatalog();
+  const [,cloud] = await Promise.all([provider.loadCatalog(),cloudPromise]);
+  const accountStorage = cloud.userId?cloud.storage:localGuestStorage;
+  const preferenceStorage = cloud.userId?cloud.storage:rawPreferences;
+  const activeStorage = sharedSnapshotJson ? createReadOnlySharedStorage(sharedSnapshotJson) : accountStorage;
+  const persistenceNote = () => {
+    const node=document.getElementById('attribution-note');
+    if(!node||!cloud.userId)return;
+    const fa=currentLocale==='fa';
+    const status=cloud.status;
+    node.textContent=status==='saved'?(fa?'ذخیره ابری فعال':'Cloud saved'):status==='pending'?(fa?'در حال ذخیره ابری…':'Cloud saving…'):(fa?'ذخیره ابری تأیید نشده':'Cloud save unconfirmed');
+  };
+  cloud.onChange(persistenceNote);persistenceNote();
+  window.addEventListener('beforeunload',event=>{if(cloud.hasUnsaved){event.preventDefault();event.returnValue='';}});
+
 
   let initialSymbol = explicitSymbol ? provider.resolveAlias(explicitSymbol) : 'XAUUSD';
   let initialTimeframe = (parsedExplicitTf && toVelaTimeframe(parsedExplicitTf)) || '15';
@@ -274,7 +293,7 @@ async function bootstrap() {
   }
 
   if (!isSharedPreview) {
-    const savedRaw = await localGuestStorage.get(PERSIST_KEY);
+    const savedRaw = await accountStorage.get(PERSIST_KEY);
     if (savedRaw) {
       try {
         const parsed = JSON.parse(savedRaw);
@@ -291,7 +310,7 @@ async function bootstrap() {
           }
         }
         if (upgraded) {
-          localGuestStorage.set(PERSIST_KEY, JSON.stringify(parsed));
+          accountStorage.set(PERSIST_KEY, JSON.stringify(parsed));
         }
         if (!explicitSymbol && !parsedExplicitTf) {
           const firstChart = parsed?.charts?.[0] || parsed?.cells?.main || parsed;
@@ -333,8 +352,10 @@ async function bootstrap() {
   });
 
   // Contributed panels require an active chart; mount them after the workspace builds its cells.
-  registerChartisePublicPanels(provider);
-  registerPineEditor();
+  registerChartisePublicPanels(provider, preferenceStorage, cloud.userId);
+  registerPineEditor(preferenceStorage, !!cloud.userId);
+  registerAccountPanels(cloud,guestDocuments,provider,isEmbed,isSharedPreview);
+  if(cloud.userId&&!isEmbed&&!isSharedPreview){const {registerServerPaperPanel}=await import('./serverPaperPanel');registerServerPaperPanel(cloud,provider,isEmbed,isSharedPreview);}
   registerStrategyTester();
   ws.refreshActions();
 
@@ -370,8 +391,7 @@ async function bootstrap() {
         label: t.saveShared,
         primary: true,
         onClick: () => {
-          localGuestStorage.set(PERSIST_KEY, sharedSnapshotJson);
-          window.location.href = `${window.location.origin}${window.location.pathname}`;
+          void (async()=>{await accountStorage.set(PERSIST_KEY,sharedSnapshotJson);if(cloud.userId&&!await cloud.flush()){showNotice(currentLocale==='fa'?'ذخیره ابری تأیید نشد.':'Cloud save not confirmed.');return;}window.location.href=`${window.location.origin}${window.location.pathname}`;})();
         }
       },
       {
@@ -404,7 +424,7 @@ async function bootstrap() {
     } catch {
       // ignore storage errors
     }
-    applyShellLanguage(currentLocale);
+    applyShellLanguage(currentLocale);persistenceNote();
     ws.setLocale({
       locale: currentLocale,
       direction: currentLocale === 'fa' ? 'auto' : 'ltr'
@@ -532,6 +552,12 @@ async function bootstrap() {
   });
   ws.on('cell:active', syncActiveCellContext);
   syncActiveCellContext();
+  if(urlParams.get('account')==='failed') {
+    showNotice(currentLocale==='fa'?'ورود مشترک ناموفق بود. دوباره از پنل حساب تلاش کنید.':'Shared sign-in failed. Try again from the account panel.');
+  }
+  if(urlParams.has('account')) {
+    const clean=new URL(window.location.href);clean.searchParams.delete('account');history.replaceState(null,'',clean.href);
+  }
 }
 
 void bootstrap();

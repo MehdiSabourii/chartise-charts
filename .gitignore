@@ -7,3 +7,12 @@ packages/vela-ui/registry/
 .env.local
 .DS_Store
 dist-public/
+
+# Public chart server private database and environment
+/data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+!.env.example

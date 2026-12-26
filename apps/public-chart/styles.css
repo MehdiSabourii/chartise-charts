@@ -170,7 +170,11 @@ body {
     height: 16px;
   }
   .footer-credit {
-    display: none;
+    font-size: 9px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 150px;
   }
   .feed-meta {
     max-width: 100px;

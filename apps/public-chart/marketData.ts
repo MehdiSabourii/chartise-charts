@@ -13,19 +13,48 @@ function number(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export function decodeBars(raw: unknown): OHLCV[] {
+export interface DecodedBar extends OHLCV {
+  priceBasis?: string;
+  provider?: string;
+}
+
+export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boolean }): DecodedBar[] {
   if (!Array.isArray(raw)) return [];
-  const bars = new Map<number, OHLCV>();
+  const allowNeg = options?.allowNegativePrices === true;
+  const bars = new Map<number, DecodedBar>();
   for (const row of raw) {
     if (!row || typeof row !== 'object') continue;
-    const time = epochMs(row.timestamp);
-    const open = number(row.open), high = number(row.high), low = number(row.low), close = number(row.close);
-    const volume = row.volume == null ? undefined : number(row.volume);
+    const time = epochMs((row as any).timestamp);
+    const open = number((row as any).open), high = number((row as any).high), low = number((row as any).low), close = number((row as any).close);
+    const volume = (row as any).volume == null ? undefined : number((row as any).volume);
     if (time == null || open == null || high == null || low == null || close == null || volume === null || (volume !== undefined && volume < 0)) continue;
+    if (!allowNeg && (open <= 0 || high <= 0 || low <= 0 || close <= 0)) continue;
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low) continue;
-    bars.set(time, { time, open, high, low, close, ...(volume === undefined ? {} : { volume }) });
+    const priceBasis = typeof (row as any).priceBasis === 'string' ? (row as any).priceBasis : undefined;
+    const provider = typeof (row as any).provider === 'string' ? (row as any).provider : undefined;
+    bars.set(time, { time, open, high, low, close, ...(volume === undefined ? {} : { volume }), ...(priceBasis ? { priceBasis } : {}), ...(provider ? { provider } : {}) });
   }
   return [...bars.values()].sort((a, b) => a.time - b.time);
+}
+
+const TF_DURATION_MS: Record<string, number> = {
+  '1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000,
+  '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '1D': 86_400_000, '1W': 604_800_000
+};
+
+export function validateBarCadence(bars: OHLCV[], timeframe: string): boolean {
+  const expected = TF_DURATION_MS[timeframe];
+  if (!expected || bars.length < 3) return true;
+  const diffs: number[] = [];
+  for (let i = 1; i < bars.length; i++) {
+    const d = bars[i]!.time - bars[i - 1]!.time;
+    if (d > 0) diffs.push(d);
+  }
+  if (diffs.length < 2) return true;
+  diffs.sort((a, b) => a - b);
+  const minDiff = diffs[0]!;
+  if (minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
+  return true;
 }
 
 export interface PublicQuote {
@@ -42,7 +71,7 @@ export interface PublicQuote {
 export function decodeQuote(symbol: string, raw: unknown): PublicQuote | null {
   if (!raw || typeof raw !== 'object') return null;
   const q = raw as Record<string, unknown>;
-  if (q.success !== true || (typeof q.symbol === 'string' && q.symbol.toUpperCase() !== symbol)) return null;
+  if (q.success !== true || typeof q.symbol !== 'string' || !q.symbol.trim() || q.symbol.toUpperCase() !== symbol.toUpperCase()) return null;
   const updatedAt = epochMs(q.updatedAt);
   const price = (value: unknown) => { const n = number(value); return n != null && n > 0 ? n : null; };
   const bid = price(q.bid), ask = price(q.ask), last = price(q.last);

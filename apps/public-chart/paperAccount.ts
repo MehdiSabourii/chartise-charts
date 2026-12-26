@@ -46,7 +46,7 @@ export function accountMetrics(account: PaperAccount, marks: PaperMarks) {
     marginLevel:valuedEquity==null||usedMargin===0?null:valuedEquity/usedMargin*100 };
 }
 function validOrder(o:PaperOrder) {
-  return typeof o.id==='string' && o.id.length>0 && typeof o.symbol==='string' && o.symbol.length>0 && /^[A-Z]{3}$/.test(o.currency) &&
+  return typeof o.id==='string' && o.id.length>0 && typeof o.symbol==='string' && o.symbol.length>0 && /^[A-Z]{3,5}$/.test(o.currency) &&
     ['market','limit','stop'].includes(o.type) && ['long','short'].includes(o.side) && positive(o.quantity) && o.quantity<=1e9 &&
     Number.isFinite(o.feeBps) && o.feeBps>=0 && o.feeBps<=1000 && Number.isFinite(o.createdAt) &&
     (o.stopLoss===null||positive(o.stopLoss)) && (o.takeProfit===null||positive(o.takeProfit));
@@ -115,7 +115,7 @@ const indexCurrencies: Record<string,string>={US30:'USD',NAS100:'USD',SPX500:'US
 /** The public catalog does not supply contract multipliers or quote-currency metadata.
  * Only unambiguous currency pairs, US stocks and explicitly modeled indexes are eligible. */
 export function quoteCurrency(symbol:string,assetClass:string,exchange:string):string|null {
-  if(['forex','crypto','metals'].includes(assetClass)) { const suffix=symbol.slice(-3); if(currencies.has(suffix))return suffix; }
+  if(['forex','crypto','metals'].includes(assetClass)) { if(assetClass==='crypto'&&symbol.endsWith('USDT'))return 'USDT'; const suffix=symbol.slice(-3); if(currencies.has(suffix))return suffix; }
   if(assetClass==='stocks'&&exchange.toUpperCase()==='US STOCKS')return 'USD';
   if(assetClass==='indices')return indexCurrencies[symbol]??null;
   return null;

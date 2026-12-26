@@ -876,7 +876,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
             const price = replayEntry(order, bar);
             if (price == null) continue;
             const rate = rateFor(order.currency, order.symbol, price);
-            if (rate != null) fillPending(state, order.id, price, rate, price, bar.time, accountMarks());
+            if (rate != null && fillPending(state, order.id, price, rate, price, bar.time, accountMarks())) {
+              const filledPos = state.positions.find(p => p.id === order.id);
+              if (filledPos) {
+                const sameBarExit = replayExit(filledPos.side, bar, filledPos.stopLoss, filledPos.takeProfit);
+                if (sameBarExit) closePosition(filledPos, sameBarExit.price, sameBarExit.reason);
+              }
+            }
           }
           enforceMargin(); persist();
           render();

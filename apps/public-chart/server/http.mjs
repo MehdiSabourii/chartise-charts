@@ -100,7 +100,9 @@ export function createChartServer({store,market,paper,chartOrigin,tradeOrigin,is
       }
       if(p===API+'/auth/start'&&m==='POST') {
         origin(req);
-        limit('sso-start:'+req.socket.remoteAddress,120);
+        const trustProxy = process.env.CHART_TRUST_PROXY === 'true';
+        const fwd = trustProxy && typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
+        limit('sso-start:' + (fwd || req.socket.remoteAddress || 'unknown'), 120);
         const browser=token(),state=store.beginFlow(browser);
         const u=new URL('/api/v1/chart-sso',tradeOrigin);u.searchParams.set('state',state);
         res.setHeader('Set-Cookie',cookie(flowCookie,browser,300));

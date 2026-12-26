@@ -9,7 +9,7 @@ import type { Unsubscribe } from '../../src/core/util/types';
 import { DataUnavailableError } from '../../src/core/data-unavailable';
 import { getSymbolIconDataUri } from './symbolIcons';
 import { PublicRequestBudget } from './requestBudget';
-import { decodeBars, decodeQuote, epochMs, isFreshQuote, updateFormingBar, type PublicQuote } from './marketData';
+import { decodeBars, decodeQuote, epochMs, isFreshQuote, updateFormingBar, validateBarCadence, type PublicQuote } from './marketData';
 
 export interface ChartisePublicSymbolMeta {
   symbol: string;
@@ -297,6 +297,23 @@ export class ChartisePublicProvider implements DataProvider {
     };
   }
 
+  public async getCalendar(ticker: string) {
+    const canonical = this.resolveAlias(ticker);
+    const catalog = await this.loadCatalog();
+    const meta = catalog.find((s) => s.symbol === canonical);
+    const isCrypto = meta?.assetClass === 'crypto';
+    const now = new Date();
+    const utcDay = now.getUTCDay();
+    const isWeekendClosed = !isCrypto && (utcDay === 0 || utcDay === 6);
+    return {
+      symbol: canonical,
+      timezone: isCrypto ? 'Etc/UTC' : 'America/New_York',
+      is24x7: isCrypto,
+      marketOpen: !isWeekendClosed,
+      status: isWeekendClosed ? 'MARKET_CLOSED' : 'OPEN'
+    };
+  }
+
   public async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
     const canonicalSymbol = this.resolveAlias(ticker);
     const chartiseTf = parseChartiseTimeframe(timeframe);
@@ -371,11 +388,14 @@ export class ChartisePublicProvider implements DataProvider {
           return [];
         }
 
-        if ((typeof json.symbol === 'string' && this.resolveAlias(json.symbol) !== canonicalSymbol) ||
-            (typeof json.timeframe === 'string' && parseChartiseTimeframe(json.timeframe) !== chartiseTf)) {
+        if (typeof json.symbol !== 'string' || this.resolveAlias(json.symbol) !== canonicalSymbol ||
+            typeof json.timeframe !== 'string' || parseChartiseTimeframe(json.timeframe) !== chartiseTf) {
           throw new Error('Market data response identity mismatch');
         }
-        const ohlcv = decodeBars(json.bars).filter(bar => (range.from === undefined || bar.time >= range.from) && (range.to === undefined || bar.time <= range.to));
+        const ohlcv = decodeBars(json.bars, { allowNegativePrices: false }).filter(bar => (range.from === undefined || bar.time >= range.from) && (range.to === undefined || bar.time <= range.to));
+        if (!validateBarCadence(ohlcv, chartiseTf)) {
+          throw new Error('Market data bar cadence mismatch');
+        }
 
         const freshness = String(json.freshness || 'UNKNOWN').toUpperCase();
         if (ohlcv.length > 0 && !isBackfillChunk) {
@@ -461,8 +481,9 @@ export class ChartisePublicProvider implements DataProvider {
           if (!res?.ok || stopped) return;
           const json = await res.json();
           if (!json?.success || stopped) return;
-          if ((typeof json.symbol === 'string' && this.resolveAlias(json.symbol) !== symbol) || (typeof json.timeframe === 'string' && parseChartiseTimeframe(json.timeframe) !== tf)) return;
-          const bars = decodeBars(json.bars);
+          if (typeof json.symbol !== 'string' || this.resolveAlias(json.symbol) !== symbol || typeof json.timeframe !== 'string' || parseChartiseTimeframe(json.timeframe) !== tf) return;
+          const bars = decodeBars(json.bars, { allowNegativePrices: false });
+          if (!validateBarCadence(bars, tf)) return;
           const current = this.lastBarBySeries.get(key);
           for (const bar of bars) {
             if (!current || bar.time >= current.time) {

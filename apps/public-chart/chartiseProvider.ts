@@ -297,21 +297,43 @@ export class ChartisePublicProvider implements DataProvider {
     };
   }
 
-  public async getCalendar(ticker: string) {
+  public async getCalendar(
+    ticker: string,
+    range: { from: number; to: number; session?: string }
+  ): Promise<ReadonlyArray<readonly [number, number]>> {
+    if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) {
+      return [];
+    }
     const canonical = this.resolveAlias(ticker);
     const catalog = await this.loadCatalog();
-    const meta = catalog.find((s) => s.symbol === canonical);
-    const isCrypto = meta?.assetClass === 'crypto';
-    const now = new Date();
-    const utcDay = now.getUTCDay();
-    const isWeekendClosed = !isCrypto && (utcDay === 0 || utcDay === 6);
-    return {
-      symbol: canonical,
-      timezone: isCrypto ? 'Etc/UTC' : 'America/New_York',
-      is24x7: isCrypto,
-      marketOpen: !isWeekendClosed,
-      status: isWeekendClosed ? 'MARKET_CLOSED' : 'OPEN'
-    };
+    const meta = catalog.find((item) => item.symbol === canonical);
+    if (meta?.assetClass === 'crypto') {
+      return [[range.from, range.to]];
+    }
+    // FX / Metals standard UTC session windows (Sun 22:00 UTC -> Fri 22:00 UTC)
+    const HOUR_MS = 3_600_000;
+    const windows: Array<readonly [number, number]> = [];
+    let cursor = Math.floor(range.from / HOUR_MS) * HOUR_MS;
+    let windowStart: number | null = null;
+    while (cursor < range.to) {
+      const d = new Date(cursor);
+      const day = d.getUTCDay();
+      const hour = d.getUTCHours();
+      const isClosed = day === 6 || (day === 0 && hour < 22) || (day === 5 && hour >= 22);
+      const segStart = Math.max(cursor, range.from);
+      const segEnd = Math.min(cursor + HOUR_MS, range.to);
+      if (!isClosed) {
+        if (windowStart === null) windowStart = segStart;
+      } else if (windowStart !== null) {
+        windows.push([windowStart, segStart]);
+        windowStart = null;
+      }
+      cursor = segEnd === cursor ? cursor + HOUR_MS : segEnd;
+    }
+    if (windowStart !== null && windowStart < range.to) {
+      windows.push([windowStart, range.to]);
+    }
+    return windows;
   }
 
   public async getBars(ticker: string, timeframe: string, range: BarRange): Promise<OHLCV[]> {
@@ -388,12 +410,16 @@ export class ChartisePublicProvider implements DataProvider {
           return [];
         }
 
-        if (typeof json.symbol !== 'string' || this.resolveAlias(json.symbol) !== canonicalSymbol ||
+        if (typeof json.symbol !== 'string' || !json.symbol.trim() || this.resolveAlias(json.symbol) !== canonicalSymbol ||
             typeof json.timeframe !== 'string' || parseChartiseTimeframe(json.timeframe) !== chartiseTf) {
           throw new Error('Market data response identity mismatch');
         }
-        const ohlcv = decodeBars(json.bars, { allowNegativePrices: false }).filter(bar => (range.from === undefined || bar.time >= range.from) && (range.to === undefined || bar.time <= range.to));
-        if (!validateBarCadence(ohlcv, chartiseTf)) {
+        const decodedAll = decodeBars(json.bars, { allowNegativePrices: false });
+        if (!validateBarCadence(decodedAll, chartiseTf)) {
+          throw new Error('Market data bar cadence mismatch');
+        }
+        const ohlcv = decodedAll.filter(bar => (range.from === undefined || bar.time >= range.from) && (range.to === undefined || bar.time <= range.to));
+        if (false) {
           throw new Error('Market data bar cadence mismatch');
         }
 
@@ -481,7 +507,7 @@ export class ChartisePublicProvider implements DataProvider {
           if (!res?.ok || stopped) return;
           const json = await res.json();
           if (!json?.success || stopped) return;
-          if (typeof json.symbol !== 'string' || this.resolveAlias(json.symbol) !== symbol || typeof json.timeframe !== 'string' || parseChartiseTimeframe(json.timeframe) !== tf) return;
+          if (typeof json.symbol !== 'string' || !json.symbol.trim() || this.resolveAlias(json.symbol) !== symbol || typeof json.timeframe !== 'string' || parseChartiseTimeframe(json.timeframe) !== tf) return;
           const bars = decodeBars(json.bars, { allowNegativePrices: false });
           if (!validateBarCadence(bars, tf)) return;
           const current = this.lastBarBySeries.get(key);

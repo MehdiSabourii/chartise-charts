@@ -43,17 +43,26 @@ const TF_DURATION_MS: Record<string, number> = {
 };
 
 export function validateBarCadence(bars: OHLCV[], timeframe: string): boolean {
-  const expected = TF_DURATION_MS[timeframe];
-  if (!expected || bars.length < 3) return true;
+  if (bars.length < 2) return true;
   const diffs: number[] = [];
   for (let i = 1; i < bars.length; i++) {
     const d = bars[i]!.time - bars[i - 1]!.time;
     if (d > 0) diffs.push(d);
   }
-  if (diffs.length < 2) return true;
+  if (diffs.length === 0) return true;
   diffs.sort((a, b) => a - b);
   const minDiff = diffs[0]!;
-  if (minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
+  if (timeframe === '1M') {
+    const MIN_MONTH_MS = 25 * 86_400_000;
+    const MAX_MONTH_MS = 65 * 86_400_000;
+    return minDiff >= MIN_MONTH_MS && minDiff <= MAX_MONTH_MS;
+  }
+  const expected = TF_DURATION_MS[timeframe];
+  if (!expected) return true;
+  // Reject smaller timeframe relabeled as larger timeframe (e.g. 1m bars labeled 5m)
+  if (minDiff <= expected * 0.5) return false;
+  // Reject larger timeframe relabeled as smaller timeframe (e.g. 5m bars labeled 1m) when >= 3 bars present
+  if (diffs.length >= 2 && minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
   return true;
 }
 
@@ -84,8 +93,9 @@ export function isFreshQuote(quote: PublicQuote | null, now = Date.now()): quote
 }
 
 /** Never invent a new candle from a polled quote. Only extend the source's confirmed forming candle. */
-export function updateFormingBar(bar: OHLCV, quote: PublicQuote, timeframe: string): OHLCV | null {
+export function updateFormingBar(bar: DecodedBar, quote: PublicQuote, timeframe: string): DecodedBar | null {
   if (!isFreshQuote(quote) || quote.updatedAt < bar.time) return null;
+  if (bar.provider && quote.provider && bar.provider.toLowerCase() !== quote.provider.toLowerCase()) return null;
   const d = new Date(bar.time);
   const durations: Record<string, number> = { '1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000, '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '1D': 86_400_000, '1W': 604_800_000 };
   const end = timeframe === '1M' ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) : bar.time + (durations[timeframe] ?? 0);

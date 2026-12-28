@@ -149,7 +149,7 @@ describe('ChartisePublicProvider', () => {
 describe('public data regression', () => {
   it('rejects malformed, unordered and duplicate historical candles', async () => {
     const ts = Date.UTC(2026, 11, 14);
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ success: true, bars: [
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ success: true, symbol: 'XAUUSD', timeframe: '1m', bars: [
       { timestamp: ts + 60_000, open: 100, high: 102, low: 99, close: 101 },
       { timestamp: ts, open: 100, high: 'NaN', low: 99, close: 101 },
       { timestamp: ts + 60_000, open: 100, high: 102, low: 99, close: 101 },

@@ -879,8 +879,16 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
             if (rate != null && fillPending(state, order.id, price, rate, price, bar.time, accountMarks())) {
               const filledPos = state.positions.find(p => p.id === order.id);
               if (filledPos) {
-                const sameBarExit = replayExit(filledPos.side, bar, filledPos.stopLoss, filledPos.takeProfit);
-                if (sameBarExit) closePosition(filledPos, sameBarExit.price, sameBarExit.reason);
+                if (price === bar.open) {
+                  const sameBarExit = replayExit(filledPos.side, bar, filledPos.stopLoss, filledPos.takeProfit);
+                  if (sameBarExit) closePosition(filledPos, sameBarExit.price, sameBarExit.reason);
+                } else if (filledPos.stopLoss != null) {
+                  // Intrabar fill: never exit at bar.open (precedes fill) and never claim ambiguous TP
+                  const slHit = filledPos.side === 'long'
+                    ? bar.low <= filledPos.stopLoss
+                    : bar.high >= filledPos.stopLoss;
+                  if (slHit) closePosition(filledPos, filledPos.stopLoss, 'stop_loss');
+                }
               }
             }
           }

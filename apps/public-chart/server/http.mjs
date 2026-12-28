@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { HttpError, token, validToken } from './store.mjs';
 
@@ -100,9 +101,12 @@ export function createChartServer({store,market,paper,chartOrigin,tradeOrigin,is
       }
       if(p===API+'/auth/start'&&m==='POST') {
         origin(req);
-        const trustProxy = process.env.CHART_TRUST_PROXY === 'true';
-        const fwd = trustProxy && typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
-        limit('sso-start:' + (fwd || req.socket.remoteAddress || 'unknown'), 120);
+        const remoteIp = req.socket.remoteAddress || '';
+        const isTrustedPeer = /^(::1|127\.|::ffff:127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(remoteIp);
+        const trustProxy = process.env.CHART_TRUST_PROXY === 'true' && isTrustedPeer;
+        const rawFwd = trustProxy && typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
+        const clientIp = isIP(rawFwd) > 0 ? rawFwd : (isIP(remoteIp) > 0 ? remoteIp : 'unknown');
+        limit('sso-start:' + clientIp, 120);
         const browser=token(),state=store.beginFlow(browser);
         const u=new URL('/api/v1/chart-sso',tradeOrigin);u.searchParams.set('state',state);
         res.setHeader('Set-Cookie',cookie(flowCookie,browser,300));

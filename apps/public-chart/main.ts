@@ -157,6 +157,15 @@ function createReadOnlySharedStorage(sharedJson: string): WidgetStorage {
   };
 }
 
+function createPreviewEphemeralStorage(): WidgetStorage {
+  const mem = new Map<string, string>();
+  return {
+    get: (key) => mem.get(key) ?? null,
+    set: (key, value) => { mem.set(key, value); },
+    remove: (key) => { mem.delete(key); }
+  };
+}
+
 function showNotice(
   message: string,
   actions: Array<{ label: string; onClick: () => void; primary?: boolean }> = []
@@ -270,7 +279,7 @@ async function bootstrap() {
 
   const [,cloud] = await Promise.all([provider.loadCatalog(),cloudPromise]);
   const accountStorage = cloud.userId?cloud.storage:localGuestStorage;
-  const preferenceStorage = cloud.userId?cloud.storage:rawPreferences;
+  const preferenceStorage = isSharedPreview ? createPreviewEphemeralStorage() : (cloud.userId ? cloud.storage : rawPreferences);
   const activeStorage = sharedSnapshotJson ? createReadOnlySharedStorage(sharedSnapshotJson) : accountStorage;
   const persistenceNote = () => {
     const node=document.getElementById('attribution-note');
@@ -352,8 +361,8 @@ async function bootstrap() {
   });
 
   // Contributed panels require an active chart; mount them after the workspace builds its cells.
-  registerChartisePublicPanels(provider, preferenceStorage, cloud.userId);
-  registerPineEditor(preferenceStorage, !!cloud.userId);
+  registerChartisePublicPanels(provider, preferenceStorage, isSharedPreview ? null : cloud.userId);
+  registerPineEditor(preferenceStorage, !isSharedPreview && !!cloud.userId);
   registerAccountPanels(cloud,guestDocuments,provider,isEmbed,isSharedPreview);
   if(cloud.userId&&!isEmbed&&!isSharedPreview){const {registerServerPaperPanel}=await import('./serverPaperPanel');registerServerPaperPanel(cloud,provider,isEmbed,isSharedPreview);}
   registerStrategyTester();

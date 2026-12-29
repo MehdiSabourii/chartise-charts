@@ -110,7 +110,32 @@ export class ChartCloud {
     return !this.hasUnsaved;
   }
   exportUnsaved():string {
-    return JSON.stringify({format:'chartise-cloud-draft-v1',items:[...this.dirty].map(([key,value])=>({key,value}))},null,2);
+    return JSON.stringify({format:'chartise-cloud-draft-v1',exportedAt:new Date().toISOString(),items:[...this.dirty].map(([key,value])=>({key,value}))},null,2);
+  }
+  /** Validate and recover an exported draft without silently overwriting existing cloud docs. */
+  importUnsavedDraft(rawJson:string,options?:{overwrite?:boolean}):{imported:number;skipped:number;recoveryKeys:string[]} {
+    let parsed:unknown;
+    try{parsed=JSON.parse(rawJson);}catch{throw new Error('Invalid draft JSON');}
+    if(!parsed||typeof parsed!=='object'||(parsed as {format?:string}).format!=='chartise-cloud-draft-v1'||!Array.isArray((parsed as {items?:unknown}).items)){
+      throw new Error('Unsupported draft format (expected chartise-cloud-draft-v1)');
+    }
+    const items=(parsed as {items:Array<{key?:unknown;value?:unknown}>}).items;
+    let imported=0,skipped=0;
+    const recoveryKeys:string[]=[];
+    for(const item of items){
+      if(!item||typeof item.key!=='string'||typeof item.value!=='string'||!(KEYS as readonly string[]).includes(item.key)){skipped++;continue;}
+      const existsInCloud=this.items.has(item.key)||this.dirty.has(item.key);
+      if(existsInCloud&&!options?.overwrite){
+        const recoveryKey=`chartise.recovered-draft.${item.key}.${Date.now()}`;
+        try{if(typeof localStorage!=='undefined'){localStorage.setItem(recoveryKey,item.value);recoveryKeys.push(recoveryKey);}else{skipped++;continue;}}catch{skipped++;continue;}
+        imported++;
+        continue;
+      }
+      this.put(item.key,item.value);
+      imported++;
+    }
+    if(this.hasUnsaved)this.update(this.blocked.size?'conflict':'pending');
+    return {imported,skipped,recoveryKeys};
   }
   async retry():Promise<boolean>{
     if(this.paused||this.blocked.size)return false;

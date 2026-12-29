@@ -391,7 +391,22 @@ async function bootstrap() {
         label: t.saveShared,
         primary: true,
         onClick: () => {
-          void (async()=>{await accountStorage.set(PERSIST_KEY,sharedSnapshotJson);if(cloud.userId&&!await cloud.flush()){showNotice(currentLocale==='fa'?'ذخیره ابری تأیید نشد.':'Cloud save not confirmed.');return;}window.location.href=`${window.location.origin}${window.location.pathname}`;})();
+          void (async () => {
+            const msgConfirm = currentLocale === 'fa'
+              ? 'با ذخیره این تحلیل مشترک، طرح فعلی شما با یک نسخه پشتیبان موقت جایگزین می‌شود. ادامه می‌دهید؟'
+              : 'Saving this shared analysis will replace your current layout (a backup copy will be kept). Continue?';
+            const existing = await accountStorage.get(PERSIST_KEY);
+            if (existing && !window.confirm(msgConfirm)) return;
+            if (existing) {
+              try { await accountStorage.set(`${PERSIST_KEY}:backup`, existing); } catch { /* ignore backup quota */ }
+            }
+            await accountStorage.set(PERSIST_KEY, sharedSnapshotJson);
+            if (cloud.userId && !await cloud.flush()) {
+              showNotice(currentLocale === 'fa' ? 'ذخیره ابری تأیید نشد.' : 'Cloud save not confirmed.');
+              return;
+            }
+            window.location.href = `${window.location.origin}${window.location.pathname}`;
+          })();
         }
       },
       {
@@ -423,6 +438,16 @@ async function bootstrap() {
       window.localStorage.setItem(LANG_KEY, currentLocale);
     } catch {
       // ignore storage errors
+    }
+    // CHUI-06: Keep URL lang parameter synchronized so reload preserves the selected language.
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (nextUrl.searchParams.has('lang')) {
+        nextUrl.searchParams.set('lang', currentLocale);
+        window.history.replaceState({}, '', nextUrl.toString());
+      }
+    } catch {
+      // ignore history errors
     }
     applyShellLanguage(currentLocale);persistenceNote();
     ws.setLocale({
@@ -475,8 +500,19 @@ async function bootstrap() {
       // Sharing a layout must not share executable user scripts or auto-run them.
       for (const cell of snapshot.charts) if (cell.ext) delete cell.ext['chartise.pine'];
       const snapshotJson = JSON.stringify(snapshot);
-      if (snapshotJson.length > 100_000) { ctx.toast('Analysis is too large to share as a URL.', 'error'); return; }
-      const url = `${buildMarketShareUrl()}#analysis=${encodeAnalysisPayload(String(snapshotJson))}`;
+      // CHUI-02: Validate the encoded Base64URL length against the exact decoder limit (200,000),
+      // so multi-byte Persian UTF-8 payloads can never report a false copy success that fails to decode.
+      const encoded = encodeAnalysisPayload(snapshotJson);
+      if (encoded.length > 200_000) {
+        ctx.toast(
+          currentLocale === 'fa'
+            ? 'حجم تحلیل برای اشتراک‌گذاری با لینک بیش از حد مجاز است.'
+            : 'Analysis is too large to share as a URL.',
+          'error'
+        );
+        return;
+      }
+      const url = `${buildMarketShareUrl()}#analysis=${encoded}`;
       try {
         await navigator.clipboard.writeText(url);
         ctx.toast(UI_STRINGS[currentLocale].shareCopied, 'success');

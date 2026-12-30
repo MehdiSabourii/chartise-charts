@@ -64,7 +64,8 @@ export function createPaperService(store,market) {
         if(typeof body.orderId!=='string'||!cancelPending(a,body.orderId))throw new HttpError(404,'ORDER_NOT_FOUND');
         // Keep exact stored FX dependencies for surviving positions. Catalog
         // is required only when there are orders left to value.
-        try{catalog=listOrders(a).length?await market.catalog():new Map();}catch{throw new HttpError(503,'MARKET_UNAVAILABLE');}
+        // CE25: Canceling a pending order reduces risk and must succeed even when catalog is temporarily unavailable.
+        try{catalog=listOrders(a).length?await market.catalog():new Map();}catch{catalog=new Map();}
       }else{
         try{catalog=await market.catalog();}catch{throw new HttpError(503,'MARKET_UNAVAILABLE');}
         if(body.action==='open'){
@@ -94,7 +95,10 @@ export function createPaperService(store,market) {
           if(!closePosition(a,position.id,mark.price,mark.rate,Date.now(),'manual'))throw new HttpError(409,'CLOSE_REJECTED');
         }
       }
-      store.savePaper(user,row.version,a,symbolsFor(listOrders(a),catalog),{id:body.commandId,hash});
+      const nextSymbols=body.action==='cancel'&&catalog.size===0
+        ? [...new Set([...(store.paperAccount(user).symbols||[]),...symbolsFor(listOrders(a),catalog)])]
+        : symbolsFor(listOrders(a),catalog);
+      store.savePaper(user,row.version,a,nextSymbols,{id:body.commandId,hash});
       return this.read(user);
     },
     async tick(){

@@ -715,7 +715,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           row.append(text, cancel);
           pending.append(row);
         }
-        history.append(title(labels(ctx, 'Recent closed trades', 'معاملات بسته‌شدهٔ اخیر')));
+        const historyTitle = state.history.length > 20
+          ? labels(ctx, `Recent closed trades (showing 20 of ${state.history.length})`, `معاملات بسته‌شدهٔ اخیر (نمایش ۲۰ از ${state.history.length})`)
+          : labels(ctx, `Recent closed trades (${state.history.length})`, `معاملات بسته‌شدهٔ اخیر (${state.history.length})`);
+        history.append(title(historyTitle));
         for (const trade of state.history.slice(0, 20)) {
           const row = doc.createElement('div');
           row.className = 'cp-item';
@@ -735,7 +738,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           history.append(empty);
         }
         accountNote.textContent = inReplay
-          ? labels(ctx, 'Separate replay account. Revealed OHLC only; stop wins ambiguous bars. Entries use candle triggers; newly filled brackets start next bar. No live FX conversion.', 'حساب مستقل ریپلی؛ فقط OHLC آشکارشده. حد ضرر در کندل مبهم مقدم است. سفارش با عبور از قیمت فعال می‌شود و حدها از کندل بعدی اجرا می‌شوند. بدون تبدیل زنده ارز.')
+          ? labels(ctx, 'Separate replay account. Revealed OHLC only; stop wins ambiguous bars. Open-bar fills evaluate stop/target on the same bar; intrabar fills check stop conservatively on the same bar. No live FX conversion.', 'حساب مستقل ریپلی؛ فقط OHLC آشکارشده. حد ضرر در کندل مبهم مقدم است. سفارش‌های پرشده در بازشدن کندل همان کندل بررسی می‌شوند و سفارش‌های میانی به‌صورت محافظه‌کارانه حد ضرر همان کندل را چک می‌کنند. بدون تبدیل زنده ارز.')
           : labels(ctx, 'Virtual USD account, units (not lots), fixed entry margin, fees per side in bps. FX conversion uses fresh prices; stop-out at 50% margin level. Execution only while this page is open.', 'حساب مجازی دلاری؛ حجم واحد، نه لات؛ مارجین ثابت ورود و کارمزد هر سمت به bps. تبدیل ارز با قیمت معتبر؛ توقف مارجین در سطح ۵۰٪. اجرا فقط در صفحه باز.');
       };
 

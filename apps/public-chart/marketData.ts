@@ -61,8 +61,10 @@ export function validateBarCadence(bars: OHLCV[], timeframe: string): boolean {
   if (!expected) return true;
   // Reject smaller timeframe relabeled as larger timeframe (e.g. 1m bars labeled 5m)
   if (minDiff <= expected * 0.5) return false;
-  // Reject larger timeframe relabeled as smaller timeframe (e.g. 5m bars labeled 1m) when >= 3 bars present
-  if (diffs.length >= 1 && minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
+  // CE02: Reject off-grid intraday bar spacing (e.g. 90s series labeled 1m)
+  if (expected < 86_400_000 && diffs.some((d) => d % expected !== 0)) return false;
+  // CE03: Reject uniform larger timeframe relabeled as smaller (e.g. 5m bars labeled 1m), while allowing sparse legitimate gaps
+  if (diffs.length >= 1 && minDiff >= expected * 2 && diffs.every((d) => d === diffs[0] && d % expected === 0)) return false;
   return true;
 }
 

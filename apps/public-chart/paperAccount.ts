@@ -111,7 +111,7 @@ export function applyMarginStopOut(a: PaperAccount, marks: PaperMarks, time: num
   return trades;
 }
 const currencies=new Set(['USD','EUR','GBP','JPY','CHF','CAD','AUD','NZD','SGD','HKD','CNY','CNH','SEK','NOK','DKK','PLN','TRY','MXN','ZAR','HUF','CZK','THB','ILS','AED','SAR','INR','RUB','BRL','KRW','TWD']);
-const indexCurrencies: Record<string,string>={US30:'USD',NAS100:'USD',SPX500:'USD',US500:'USD',US2000:'USD',VIX:'USD',GER40:'EUR',DE40:'EUR',FRA40:'EUR',UK100:'GBP',JP225:'JPY',HK50:'HKD',AUS200:'AUD',EU50:'EUR'};
+const indexCurrencies: Record<string,string>={US30:'USD',NAS100:'USD',SPX500:'USD',US500:'USD',US2000:'USD',VIX:'USD',GER40:'EUR',DE40:'EUR',FRA40:'EUR',UK100:'GBP',JP225:'JPY',JPN225:'JPY',NI225:'JPY',NIKKEI:'JPY',HK50:'HKD',AUS200:'AUD',EU50:'EUR',EUSTX50:'EUR',STOXX50:'EUR'};
 /** The public catalog does not supply contract multipliers or quote-currency metadata.
  * Only unambiguous currency pairs, US stocks and explicitly modeled indexes are eligible. */
 export function quoteCurrency(symbol:string,assetClass:string,exchange:string):string|null {
@@ -150,5 +150,8 @@ export function restorePaperAccount(value: unknown): PaperAccount {
   if(a.positions.length+a.pending.length>20||!a.positions.every(validPosition)||!a.pending.every(p=>p&&validOrder(p)&&positive(p.triggerPrice)&&positive(p.reservedMargin))||!a.history.every(p=>validPosition(p)&&positive(p.exitPrice)&&positive(p.exitRate)&&Number.isFinite(p.exitFee)&&Number.isFinite(p.pnl)&&Number.isFinite(p.closedAt)))return newPaperAccount();
   const ids=[...a.positions,...a.pending,...a.history].map(p=>p.id);
   if(new Set(ids).size!==ids.length)return newPaperAccount();
+  // CE21: Verify balance reconciles with initialBalance + realized history PnL - open position entry fees.
+  const expectedBalance=a.initialBalance+a.history.reduce((sum,t)=>sum+t.pnl,0)-a.positions.reduce((sum,p)=>sum+p.entryFee,0);
+  if(!Number.isFinite(expectedBalance)||Math.abs(a.balance-expectedBalance)>Math.max(0.01,Math.abs(expectedBalance)*1e-6))return newPaperAccount();
   return a;
 }

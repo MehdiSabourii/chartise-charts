@@ -62,7 +62,7 @@ export function validateBarCadence(bars: OHLCV[], timeframe: string): boolean {
   // Reject smaller timeframe relabeled as larger timeframe (e.g. 1m bars labeled 5m)
   if (minDiff <= expected * 0.5) return false;
   // Reject larger timeframe relabeled as smaller timeframe (e.g. 5m bars labeled 1m) when >= 3 bars present
-  if (diffs.length >= 2 && minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
+  if (diffs.length >= 1 && minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
   return true;
 }
 

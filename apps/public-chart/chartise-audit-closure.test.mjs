@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeBars, decodeQuote, validateBarCadence } from './marketData.ts';
-import { quoteCurrency, newPaperAccount, openPosition } from './paperAccount.ts';
+import { quoteCurrency, newPaperAccount, openPosition, restorePaperAccount } from './paperAccount.ts';
+import { barBracketExit } from './paperMath.ts';
 
 test('CHX-01 & CHX-03: decodeBars rejects negative prices by default and preserves priceBasis/provider', () => {
   const neg = decodeBars([
@@ -42,4 +43,46 @@ test('CHX-09: quoteCurrency resolves BTCUSDT as USDT and paperAccount accepts 4-
     new Map(),
   );
   assert.equal(ok, true);
+});
+
+test('CE01/CE02/CE03/CE04: validateBarCadence rejects 2-bar 5m, 90s off-grid, and 2-day monthly gap; allows sparse 1m', () => {
+  const t0 = 1700000000000;
+  // CE01: 2-bar 5m mislabeled 1m rejected
+  assert.equal(validateBarCadence([{ time: t0 }, { time: t0 + 300_000 }], '1m'), false);
+  // CE02: off-grid 90s labeled 1m rejected
+  assert.equal(validateBarCadence([{ time: t0 }, { time: t0 + 90_000 }, { time: t0 + 180_000 }], '1m'), false);
+  // CE03: sparse legitimate 1m series with irregular gap accepted
+  assert.equal(validateBarCadence([{ time: t0 }, { time: t0 + 60_000 }, { time: t0 + 660_000 }], '1m'), true);
+  // CE04: monthly bars with malformed later 2-day gap rejected
+  assert.equal(validateBarCadence([{ time: t0 }, { time: t0 + 30 * 86_400_000 }, { time: t0 + 32 * 86_400_000 }], '1M'), false);
+});
+
+test('CE18/CE21: canonical index currencies (EUSTX50/NIKKEI) and restorePaperAccount balance reconciliation', () => {
+  assert.equal(quoteCurrency('EUSTX50', 'indices', 'INDEX'), 'EUR');
+  assert.equal(quoteCurrency('NIKKEI', 'indices', 'INDEX'), 'JPY');
+  const tampered = restorePaperAccount({
+    version: 2,
+    initialBalance: 10000,
+    balance: 9999999,
+    leverage: 10,
+    positions: [],
+    pending: [],
+    history: [],
+  });
+  assert.equal(tampered.balance, 10000);
+});
+
+test('CE22/CE23: barBracketExit honors conservative ambiguous stop and long gap-down worse open', () => {
+  const ambig = barBracketExit(
+    { side: 'long', stopLoss: 95, takeProfit: 110 },
+    { time: 1, open: 100, high: 115, low: 90, close: 105 }
+  );
+  assert.equal(ambig?.reason, 'stop');
+  assert.equal(ambig?.price, 95);
+  const gapDown = barBracketExit(
+    { side: 'long', stopLoss: 0.95, takeProfit: 1.15 },
+    { time: 2, open: 0.9, high: 0.92, low: 0.89, close: 0.91 }
+  );
+  assert.equal(gapDown?.reason, 'stop');
+  assert.equal(gapDown?.price, 0.9);
 });

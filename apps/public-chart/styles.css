@@ -164,7 +164,10 @@ body {
 @media (max-width: 760px) {
   #chartise-footer {
     gap: 8px;
-    padding-inline: 8px;
+    padding: 6px 8px;
+    height: auto;
+    min-height: 30px;
+    flex-wrap: wrap;
   }
   .footer-brand img {
     height: 16px;

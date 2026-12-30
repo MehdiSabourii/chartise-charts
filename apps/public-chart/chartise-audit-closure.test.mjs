@@ -136,3 +136,14 @@ test('CE07 forming bar & CHUI-20: updateFormingBar honors ASK/MID/BID priceBasis
   const midMissingAsk = updateFormingBar({ ...baseBar, priceBasis: 'MID' }, { ...quote, ask: null }, '1m');
   assert.equal(midMissingAsk, null);
 });
+
+
+test('CHUI-07: mobile footer wraps without fixed clipping and extension panels use --vela-* CSS tokens', async () => {
+  const fs = await import('node:fs');
+  const css = fs.readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('flex-wrap: wrap;'));
+  assert.ok(css.includes('min-height: 30px;'));
+  const ext = fs.readFileSync(new URL('./extensions.ts', import.meta.url), 'utf8');
+  assert.ok(ext.includes('var(--vela-bg-panel'));
+  assert.ok(ext.includes('var(--vela-fg-muted'));
+});

@@ -31,10 +31,10 @@ function panelStyle(doc: Document): void {
     .cp-panel * { box-sizing:border-box; }
     .cp-row { display:flex; align-items:center; gap:8px; min-width:0; }
     .cp-row > * { min-width:0; }
-    .cp-muted { color:#94a3b8; }
-    .cp-input,.cp-select { width:100%; min-height:34px; padding:6px 8px; border:1px solid rgba(148,163,184,.28); border-radius:6px; background:#17191e; color:inherit; font:inherit; }
-    .cp-button { min-height:32px; padding:5px 9px; border:1px solid rgba(148,163,184,.28); border-radius:6px; background:#20232a; color:inherit; font:inherit; cursor:pointer; white-space:nowrap; }
-    .cp-button:hover { background:#2c3039; }
+    .cp-muted { color:var(--vela-fg-muted, #94a3b8); }
+    .cp-input,.cp-select { width:100%; min-height:34px; padding:6px 8px; border:1px solid var(--vela-border, rgba(148,163,184,.28)); border-radius:6px; background:var(--vela-bg-panel, #17191e); color:inherit; font:inherit; }
+    .cp-button { min-height:32px; padding:5px 9px; border:1px solid var(--vela-border, rgba(148,163,184,.28)); border-radius:6px; background:var(--vela-bg-surface, #20232a); color:inherit; font:inherit; cursor:pointer; white-space:nowrap; }
+    .cp-button:hover { background:var(--vela-bg-hover, #2c3039); }
     .cp-button-primary { border-color:rgba(7,129,254,.6); background:rgba(7,129,254,.2); }
     .cp-button-danger { color:#fb7185; }
     .cp-list { display:flex; flex-direction:column; gap:4px; min-height:0; overflow:auto; }

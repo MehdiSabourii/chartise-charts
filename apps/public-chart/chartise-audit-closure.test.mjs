@@ -147,3 +147,13 @@ test('CHUI-07: mobile footer wraps without fixed clipping and extension panels u
   assert.ok(ext.includes('var(--vela-bg-panel'));
   assert.ok(ext.includes('var(--vela-fg-muted'));
 });
+
+
+test('CHUI-11: Replay panel enforces date bounds, disables Play when inactive, supports Reset & distinguishes completion vs manual stop', async () => {
+  const fs = await import('node:fs');
+  const ext = fs.readFileSync(new URL('./extensions.ts', import.meta.url), 'utf8');
+  assert.ok(ext.includes('play.disabled = !state.active || state.remaining <= 0;'));
+  assert.ok(ext.includes('date.min = toLocalInput(bounds.first);'));
+  assert.ok(ext.includes("makeButton(doc, labels(ctx, 'Reset', 'بازنشانی')"));
+  assert.ok(ext.includes("labels(ctx, 'Replay completed', 'ریپلی به پایان رسید')"));
+});

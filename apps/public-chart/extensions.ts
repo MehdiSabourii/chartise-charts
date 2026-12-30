@@ -367,28 +367,49 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         else (ctx as WorkspaceWidgetContext).replay.play(Number(delay.value));
         renderState();
       });
-      const stop = makeButton(doc, labels(ctx, 'Stop', 'توقف'), () => { (ctx as WorkspaceWidgetContext).replay.stop(); renderState(); }, 'cp-button-danger');
-      controls.append(start, step, play, stop);
+      const stop = makeButton(doc, labels(ctx, 'Stop', 'توقف'), () => { lastEndReason = 'manual'; (ctx as WorkspaceWidgetContext).replay.stop(); renderState(); }, 'cp-button-danger');
+      const reset = makeButton(doc, labels(ctx, 'Reset', 'بازنشانی'), () => { if (lastFrom != null) void restartFrom(lastFrom); });
+      reset.disabled = true;
+      controls.append(start, step, play, reset, stop);
       root.append(range, date, delay, controls, status);
       body.replaceChildren(root);
 
       const replay = () => (ctx as WorkspaceWidgetContext).replay;
+      let lastFrom: number | null = null;
+      let lastEndReason: string | null = null;
+      const toLocalInput = (ms: number) => {
+        const d = new Date(ms);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
       let offChart: Array<() => void> = [];
       const renderState = () => {
         const state = replay().state;
         const bounds = replay().bounds;
         if (bounds) {
+          date.min = toLocalInput(bounds.first);
+          date.max = toLocalInput(bounds.last);
           range.textContent = labels(ctx, 'Loaded history', 'بازهٔ دادهٔ بارگذاری‌شده') + ': ' +
             new Date(bounds.first).toLocaleString() + ' — ' + new Date(bounds.last).toLocaleString();
         } else {
+          date.min = '';
+          date.max = '';
           range.textContent = labels(ctx, 'Waiting for chart history…', 'در انتظار دادهٔ چارت…');
         }
+        start.textContent = labels(ctx, 'Start from date', 'شروع از تاریخ');
+        step.textContent = labels(ctx, 'Step', 'یک کندل جلو');
+        stop.textContent = labels(ctx, 'Stop', 'توقف');
+        reset.textContent = labels(ctx, 'Reset', 'بازنشانی');
         play.textContent = state.playing ? labels(ctx, 'Pause', 'مکث') : labels(ctx, 'Play', 'پخش');
+        play.disabled = !state.active || state.remaining <= 0;
         step.disabled = !state.active || state.remaining <= 0;
+        reset.disabled = lastFrom == null;
         stop.disabled = !state.active;
         status.textContent = state.active
           ? `${labels(ctx, 'Replay', 'ریپلی')}: ${state.cursorTime ? new Date(state.cursorTime).toLocaleString() : '…'} · ${state.remaining} ${labels(ctx, 'bars left', 'کندل باقی‌مانده')}`
-          : labels(ctx, 'Replay is stopped', 'ریپلی متوقف است');
+          : lastEndReason === 'complete' || lastEndReason === 'end'
+            ? labels(ctx, 'Replay completed', 'ریپلی به پایان رسید')
+            : labels(ctx, 'Replay is stopped', 'ریپلی متوقف است');
       };
       let offLocale: () => void = () => {};
       const bindChart = (chart: typeof ctx.chart) => {
@@ -400,20 +421,18 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           replay().on('replay:step', renderState),
           replay().on('replay:play', renderState),
           replay().on('replay:pause', renderState),
-          replay().on('replay:end', renderState),
+          replay().on('replay:end', (ev: any) => { lastEndReason = ev?.reason || 'complete'; renderState(); }),
           chart.on('market:changed', renderState)
         ];
         renderState();
       };
       delay.addEventListener('change', () => { if (replay().state.playing) replay().play(Number(delay.value)); });
-      const startReplay = async () => {
-        const from = new Date(date.value).getTime();
-        if (!Number.isFinite(from)) {
-          status.textContent = labels(ctx, 'Choose a valid date and time.', 'تاریخ و ساعت معتبر انتخاب کنید.');
-          return;
-        }
+      const restartFrom = async (from: number) => {
         start.disabled = true;
+        reset.disabled = true;
+        lastEndReason = null;
         try {
+          lastFrom = from;
           await replay().start({ from });
           renderState();
           if (!replay().state.active) status.textContent = labels(ctx, 'No history available at the selected time.', 'داده تاریخی برای زمان انتخابی موجود نیست.');
@@ -421,7 +440,16 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           status.textContent = error instanceof Error ? error.message : labels(ctx, 'Replay could not start.', 'ریپلی شروع نشد.');
         } finally {
           start.disabled = false;
+          reset.disabled = lastFrom == null;
         }
+      };
+      const startReplay = async () => {
+        const from = new Date(date.value).getTime();
+        if (!Number.isFinite(from)) {
+          status.textContent = labels(ctx, 'Choose a valid date and time.', 'تاریخ و ساعت معتبر انتخاب کنید.');
+          return;
+        }
+        await restartFrom(from);
       };
       bindChart(ctx.chart);
       const onChart = (chart: typeof ctx.chart) => bindChart(chart);

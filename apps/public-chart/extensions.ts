@@ -130,10 +130,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         name: x.name.slice(0, 40), symbols: [...new Set(x.symbols.filter(s => typeof s === 'string').map(s => provider.resolveAlias(s)))].slice(0, 20)
       })) : [];
       if (!watchlists.length) watchlists.push({ name: labels(ctx, 'Watchlist', 'دیده‌بان'), symbols });
-      let selectedList = 0;
-      symbols = watchlists[0]!.symbols;
+      const prefsKey = 'chartise-public-watch-prefs-v1';
+      const savedPrefs = readPreference<{ selectedList?: number; sort?: string }>(prefsKey, {});
+      let selectedList = typeof savedPrefs?.selectedList === 'number' && savedPrefs.selectedList >= 0 && savedPrefs.selectedList < watchlists.length ? savedPrefs.selectedList : 0;
+      symbols = watchlists[selectedList]!.symbols;
       let listRevision = 0;
-      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; writePreference(listsKey, watchlists); };
+      const savePrefs = () => writePreference(prefsKey, { selectedList, sort: sort.value });
+      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; writePreference(listsKey, watchlists); savePrefs(); };
       const listPicker = doc.createElement('select');
       listPicker.className = 'cp-select';
       listPicker.setAttribute('aria-label', labels(ctx, 'Watchlists', 'دیده‌بان‌ها'));
@@ -149,7 +152,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       };
       const switchList = () => { symbols = watchlists[selectedList]!.symbols; listRevision++; quotes.clear(); renderLists(); void renderRows(); void refreshQuotes(); };
       listPicker.onchange = () => { saveLists(); selectedList = Number(listPicker.value); switchList(); };
-      sort.onchange = () => void renderRows();
+      if (savedPrefs?.sort && ['manual', 'symbol', 'spread'].includes(savedPrefs.sort)) sort.value = savedPrefs.sort;
+      sort.onchange = () => { savePrefs(); void renderRows(); };
       const createList = makeButton(doc, '+', () => {
         if (watchlists.length >= 8) { ctx.toast(labels(ctx, 'Maximum 8 lists.', 'حداکثر ۸ دیده‌بان.'), 'error'); return; }
         const name = window.prompt(labels(ctx, 'Watchlist name', 'نام دیده‌بان'))?.trim().slice(0, 40);
@@ -241,7 +245,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         const sorted = [...symbols];
         if (sort.value === 'symbol') sorted.sort((a,b) => a.localeCompare(b));
         if (sort.value === 'spread' && !workspaceReplay.state.active) {
-          const spread = (symbol: string) => { const q = quotes.get(symbol); return q?.ask != null && q.bid != null && isFreshQuote(q) ? q.ask - q.bid : Infinity; };
+          // CHUI-09: Compare relative spread ((ask - bid) / mid) so cross-asset sorting is meaningful.
+          const spread = (symbol: string) => {
+            const q = quotes.get(symbol);
+            if (!q || q.ask == null || q.bid == null || !isFreshQuote(q)) return Infinity;
+            const mid = (q.ask + q.bid) / 2;
+            return mid > 0 ? (q.ask - q.bid) / mid : Infinity;
+          };
           sorted.sort((a,b) => spread(a) - spread(b));
         }
         for (const symbol of sorted) {

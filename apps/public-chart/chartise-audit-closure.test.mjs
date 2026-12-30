@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeBars, decodeQuote, validateBarCadence } from './marketData.ts';
 import { quoteCurrency, newPaperAccount, openPosition, restorePaperAccount } from './paperAccount.ts';
-import { barBracketExit } from './paperMath.ts';
+import { replayExit } from './paperMath.ts';
 
 test('CHX-01 & CHX-03: decodeBars rejects negative prices by default and preserves priceBasis/provider', () => {
   const neg = decodeBars([
@@ -72,17 +72,21 @@ test('CE18/CE21: canonical index currencies (EUSTX50/NIKKEI) and restorePaperAcc
   assert.equal(tampered.balance, 10000);
 });
 
-test('CE22/CE23: barBracketExit honors conservative ambiguous stop and long gap-down worse open', () => {
-  const ambig = barBracketExit(
-    { side: 'long', stopLoss: 95, takeProfit: 110 },
-    { time: 1, open: 100, high: 115, low: 90, close: 105 }
+test('CE22/CE23: replayExit honors conservative ambiguous stop and long gap-down worse open', () => {
+  const ambig = replayExit(
+    'long',
+    { time: 1, open: 100, high: 115, low: 90, close: 105 },
+    95,
+    110
   );
-  assert.equal(ambig?.reason, 'stop');
+  assert.equal(ambig?.reason, 'stop-loss');
   assert.equal(ambig?.price, 95);
-  const gapDown = barBracketExit(
-    { side: 'long', stopLoss: 0.95, takeProfit: 1.15 },
-    { time: 2, open: 0.9, high: 0.92, low: 0.89, close: 0.91 }
+  const gapDown = replayExit(
+    'long',
+    { time: 2, open: 0.9, high: 0.92, low: 0.89, close: 0.91 },
+    0.95,
+    1.15
   );
-  assert.equal(gapDown?.reason, 'stop');
+  assert.equal(gapDown?.reason, 'stop-loss');
   assert.equal(gapDown?.price, 0.9);
 });

@@ -121,10 +121,18 @@ export function quoteCurrency(symbol:string,assetClass:string,exchange:string):s
   return null;
 }
 export function usdRate(currency:string,pair:string,price:number):number|null {
-  if(currency==='USD')return 1;
+  const c = String(currency || '').trim().toUpperCase();
+  const p = String(pair || '').trim().toUpperCase();
+  if(c==='USD')return 1;
+  // CE24: Explicit USDT handling so BTCUSDT with catalog & quote never deadlocks on missing USDTUSD pair.
+  if(c==='USDT' && (p==='USDT' || p==='USDTUSD' || p==='USDUSDT')) {
+    if(p==='USDT') return positive(price) ? price : 1;
+    if(!positive(price)) return null;
+    return p==='USDTUSD' ? price : 1/price;
+  }
   if(!positive(price))return null;
-  if(pair===currency+'USD')return price;
-  if(pair==='USD'+currency)return 1/price;
+  if(p===c+'USD')return price;
+  if(p==='USD'+c)return 1/price;
   return null;
 }
 /** Candle execution: a gap at the open fills at the open; otherwise use the trigger.

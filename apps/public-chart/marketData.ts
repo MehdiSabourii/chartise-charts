@@ -18,9 +18,10 @@ export interface DecodedBar extends OHLCV {
   provider?: string;
 }
 
-export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boolean }): DecodedBar[] {
+export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boolean; priceBasis?: 'BID' | 'ASK' | 'MID' }): DecodedBar[] {
   if (!Array.isArray(raw)) return [];
   const allowNeg = options?.allowNegativePrices === true;
+  const expectedBasis = options?.priceBasis;
   const bars = new Map<number, DecodedBar>();
   for (const row of raw) {
     if (!row || typeof row !== 'object') continue;
@@ -30,7 +31,12 @@ export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boole
     if (time == null || open == null || high == null || low == null || close == null || volume === null || (volume !== undefined && volume < 0)) continue;
     if (!allowNeg && (open <= 0 || high <= 0 || low <= 0 || close <= 0)) continue;
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low) continue;
-    const priceBasis = typeof (row as any).priceBasis === 'string' ? (row as any).priceBasis : undefined;
+    const rawBasis = typeof (row as any).priceBasis === 'string' ? (row as any).priceBasis.trim().toUpperCase() : undefined;
+    // CE07: Never silently replace an ASK/MID bar with a BID bar (or mix price bases).
+    if (expectedBasis && rawBasis && rawBasis !== expectedBasis) continue;
+    const existing = bars.get(time);
+    if (existing && existing.priceBasis && rawBasis && existing.priceBasis !== rawBasis) continue;
+    const priceBasis = rawBasis;
     const provider = typeof (row as any).provider === 'string' ? (row as any).provider : undefined;
     bars.set(time, { time, open, high, low, close, ...(volume === undefined ? {} : { volume }), ...(priceBasis ? { priceBasis } : {}), ...(provider ? { provider } : {}) });
   }

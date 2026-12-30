@@ -90,3 +90,33 @@ test('CE22/CE23: replayExit honors conservative ambiguous stop and long gap-down
   assert.equal(gapDown?.reason, 'stop-loss');
   assert.equal(gapDown?.price, 0.9);
 });
+
+
+test('CE07: decodeBars never mixes or overwrites ASK/MID bars with BID bars', () => {
+  const ts = 1700000060000;
+  const mixed = decodeBars([
+    { timestamp: ts, open: 100, high: 105, low: 99, close: 102, priceBasis: 'ASK' },
+    { timestamp: ts, open: 98, high: 103, low: 97, close: 100, priceBasis: 'BID' },
+  ]);
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].priceBasis, 'ASK');
+  assert.equal(mixed[0].close, 102);
+
+  const onlyMid = decodeBars(
+    [
+      { timestamp: ts, open: 100, high: 105, low: 99, close: 102, priceBasis: 'BID' },
+      { timestamp: ts + 60000, open: 101, high: 106, low: 100, close: 103, priceBasis: 'MID' },
+    ],
+    { priceBasis: 'MID' },
+  );
+  assert.equal(onlyMid.length, 1);
+  assert.equal(onlyMid[0].priceBasis, 'MID');
+});
+
+test('CE24: usdRate resolves USDT explicitly for BTCUSDT without deadlocking on missing USDTUSD pair', async () => {
+  const { usdRate } = await import('./paperAccount.ts');
+  assert.equal(usdRate('USDT', 'USDT', 0), 1);
+  assert.equal(usdRate('USDT', 'USDTUSD', 0.999), 0.999);
+  assert.equal(usdRate('USDT', 'USDUSDT', 1.001), 1 / 1.001);
+  assert.equal(usdRate('USDT', 'EURUSD', 1.1), null);
+});

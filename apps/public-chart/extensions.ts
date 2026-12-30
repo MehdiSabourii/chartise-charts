@@ -900,7 +900,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
                   const slHit = filledPos.side === 'long'
                     ? bar.low <= filledPos.stopLoss
                     : bar.high >= filledPos.stopLoss;
-                  if (slHit) closePosition(filledPos, filledPos.stopLoss, 'stop_loss');
+                  if (slHit) closePosition(filledPos, filledPos.stopLoss, 'stop-loss');
                 }
               }
             }

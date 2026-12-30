@@ -108,7 +108,16 @@ export function updateFormingBar(bar: DecodedBar, quote: PublicQuote, timeframe:
   const durations: Record<string, number> = { '1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000, '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '1D': 86_400_000, '1W': 604_800_000 };
   const end = timeframe === '1M' ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) : bar.time + (durations[timeframe] ?? 0);
   if (quote.updatedAt >= end) return null;
-  const price = quote.bid ?? quote.last;
+  // CE07: Honor forming bar priceBasis instead of mixing BID into ASK/MID candles.
+  const basis = bar.priceBasis?.toUpperCase();
+  const price =
+    basis === 'ASK'
+      ? quote.ask
+      : basis === 'MID'
+        ? quote.bid != null && quote.ask != null
+          ? (quote.bid + quote.ask) / 2
+          : null
+        : quote.bid ?? quote.last;
   if (price == null) return null;
   return { ...bar, high: Math.max(bar.high, price), low: Math.min(bar.low, price), close: price };
 }

@@ -120,3 +120,19 @@ test('CE24: usdRate resolves USDT explicitly for BTCUSDT without deadlocking on 
   assert.equal(usdRate('USDT', 'USDUSDT', 1.001), 1 / 1.001);
   assert.equal(usdRate('USDT', 'EURUSD', 1.1), null);
 });
+
+
+test('CE07 forming bar & CHUI-20: updateFormingBar honors ASK/MID/BID priceBasis strictly', async () => {
+  const { updateFormingBar } = await import('./marketData.ts');
+  const now = Date.now();
+  const baseBar = { time: now - 10_000, open: 100, high: 101, low: 99, close: 100, priceBasis: 'ASK' };
+  const quote = { symbol: 'XAUUSD', bid: 99.5, ask: 100.5, last: 100, updatedAt: now, freshness: 'LIVE', source: 'ref', provider: 'mt5' };
+  const askBar = updateFormingBar(baseBar, quote, '1m');
+  assert.equal(askBar.close, 100.5);
+
+  const midBar = updateFormingBar({ ...baseBar, priceBasis: 'MID' }, quote, '1m');
+  assert.equal(midBar.close, 100);
+
+  const midMissingAsk = updateFormingBar({ ...baseBar, priceBasis: 'MID' }, { ...quote, ask: null }, '1m');
+  assert.equal(midMissingAsk, null);
+});

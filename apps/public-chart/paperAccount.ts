@@ -77,6 +77,33 @@ export function reserveOrder(a:PaperAccount,o:PaperOrder,rate:number,marks:Paper
 export function cancelPending(a:PaperAccount,id:string):boolean {
   const index=a.pending.findIndex(p=>p.id===id);if(index<0)return false;a.pending.splice(index,1);return true;
 }
+/** CHUI-17: Update SL/TP brackets on an open position or pending order with full validation. */
+export function updateBrackets(a:PaperAccount,id:string,stopLoss:number|null,takeProfit:number|null):boolean {
+  const sl=stopLoss===null?null:(positive(stopLoss)?stopLoss:NaN);
+  const tp=takeProfit===null?null:(positive(takeProfit)?takeProfit:NaN);
+  if((sl!==null&&!Number.isFinite(sl))||(tp!==null&&!Number.isFinite(tp)))return false;
+  const pos=a.positions.find(p=>p.id===id);
+  if(pos){
+    const candidate={...pos,stopLoss:sl,takeProfit:tp};
+    if(!validBrackets(candidate,pos.entryPrice))return false;
+    pos.stopLoss=sl;pos.takeProfit=tp;return true;
+  }
+  const pend=a.pending.find(p=>p.id===id);
+  if(pend){
+    const candidate={...pend,stopLoss:sl,takeProfit:tp};
+    if(!validBrackets(candidate,pend.triggerPrice))return false;
+    pend.stopLoss=sl;pend.takeProfit=tp;return true;
+  }
+  return false;
+}
+/** CHUI-17: Calculate position unit quantity from account equity, risk%, entry, SL, and FX rate. */
+export function calculateRiskQuantity(equity:number,riskPercent:number,entryPrice:number,stopLoss:number,rate:number):number|null {
+  if(!positive(equity)||!positive(riskPercent)||riskPercent>100||!positive(entryPrice)||!positive(stopLoss)||!positive(rate))return null;
+  const stopDist=Math.abs(entryPrice-stopLoss);
+  if(!positive(stopDist))return null;
+  const qty=(equity*(riskPercent/100))/(stopDist*rate);
+  return positive(qty)&&qty<=1e9?qty:null;
+}
 /** An executable pending order is cancelled if fresh execution conditions fail margin/bracket validation. */
 export function fillPending(a:PaperAccount,id:string,price:number,rate:number,markPrice:number,time:number,marks:PaperMarks):boolean {
   const o=a.pending.find(p=>p.id===id); if(!o)return false;

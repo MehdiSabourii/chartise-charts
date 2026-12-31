@@ -113,6 +113,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       search.className = 'cp-input';
       search.type = 'search';
       search.placeholder = labels(ctx, 'Search symbols', 'جستجوی نمادها');
+      search.setAttribute('aria-label', labels(ctx, 'Search symbols', 'جستجوی نمادها'));
       const suggestions = doc.createElement('div');
       suggestions.className = 'cp-suggestions';
       const list = doc.createElement('div');
@@ -322,6 +323,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           offPanels();
           offReplayStart(); offReplayEnd();
           offLocale();
+          offMarket();
           if (timer) clearInterval(timer);
         }
       } satisfies SidePanelHandle;
@@ -347,8 +349,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       const date = doc.createElement('input');
       date.className = 'cp-input';
       date.type = 'datetime-local';
+      date.setAttribute('aria-label', labels(ctx, 'Replay start date and time', 'تاریخ و ساعت شروع ریپلی'));
       const delay = doc.createElement('select');
       delay.className = 'cp-select';
+      delay.setAttribute('aria-label', labels(ctx, 'Replay playback speed', 'سرعت پخش ریپلی'));
       for (const [ms, title] of ([[2000, '0.5×'], [1000, '1×'], [500, '2×'], [250, '4×'], [125, '8×']] as const)) {
         const option = doc.createElement('option');
         option.value = String(ms);
@@ -359,6 +363,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       controls.className = 'cp-toolbar';
       const status = doc.createElement('div');
       status.className = 'cp-muted';
+      status.setAttribute('role', 'status');
       const start = makeButton(doc, labels(ctx, 'Start from date', 'شروع از تاریخ'), () => void startReplay(), 'cp-button-primary');
       const step = makeButton(doc, labels(ctx, 'Step', 'یک کندل جلو'), () => { (ctx as WorkspaceWidgetContext).replay.step(); renderState(); });
       const play = makeButton(doc, labels(ctx, 'Play', 'پخش'), () => {
@@ -675,7 +680,11 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           field.append(title, amount); accountSummary.append(field);
         }
         reset.disabled = !writable || inReplay || submitting || refreshing;
-        submitLong.disabled = submitShort.disabled = !writable || submitting;
+        const replayMismatch = inReplay && (provider.resolveAlias(ctx.symbol) !== replaySymbol || (ctx.chart.market.timeframe ?? '') !== replayTimeframe);
+        if (replayMismatch) {
+          status.textContent = labels(ctx, `Replay active on ${replaySymbol} (${replayTimeframe}). Switch back to trade.`, `ریپلی روی ${replaySymbol} (${replayTimeframe}) فعال است؛ برای معامله برگردید.`);
+        }
+        submitLong.disabled = submitShort.disabled = !writable || submitting || replayMismatch;
         initialBalance.disabled = leverage.disabled = inReplay;
         replayResult.textContent = !inReplay && lastReplay ? labels(ctx, 'Last replay: ', 'آخرین ریپلی: ') + fmtPrice(lastReplay.balance) + ' USD · ' + lastReplay.history.length + labels(ctx, ' closed trades · ', ' معامله بسته · ') + lastReplay.positions.length + labels(ctx, ' open at end', ' باز در پایان') : '';
         positions.replaceChildren();
@@ -958,6 +967,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         }).catch(() => { if (!disposed) { writable = false; canWrite(); render(); } });
       } else canWrite();
       const offLocale = ctx.chart.on('locale:changed', render);
+      const offMarket = ctx.chart.on('market:changed', render);
       render();
       return {
         onChart: bindReplayChart,

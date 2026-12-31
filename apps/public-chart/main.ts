@@ -201,6 +201,7 @@ function updateFeedBanner(snap: FeedStatusSnapshot, locale: UiLocale) {
   const meta = document.getElementById('feed-meta');
   if (badge) {
     badge.className = `feed-badge status-${snap.status}`;
+    badge.title = [snap.sourceLabel, snap.provider, snap.freshness, snap.symbol, snap.timeframe, snap.message].filter(Boolean).join(' · ');
     badge.textContent =
       snap.status === 'live'
         ? t.statusLive
@@ -220,10 +221,9 @@ function updateFeedBanner(snap: FeedStatusSnapshot, locale: UiLocale) {
           second: '2-digit'
         })
       : '';
-    meta.textContent =
-      snap.status === 'unavailable' || snap.status === 'error'
-        ? [timeText, snap.message].filter(Boolean).join(' • ')
-        : timeText;
+    const sourcePart = [snap.sourceLabel, snap.provider ? `(${snap.provider})` : ''].filter(Boolean).join(' ');
+    const freshnessPart = snap.freshness ? snap.freshness : '';
+    meta.textContent = [sourcePart, freshnessPart, timeText, snap.message].filter(Boolean).join(' • ');
   }
 }
 
@@ -563,9 +563,14 @@ async function bootstrap() {
   const syncActiveCellContext = () => {
     const activeCell = getActiveCell();
     const scaleEl = document.getElementById('chartise-scale-mode');
+    if (activeCell) {
+      const themeVal = String((activeCell.chart.renderer.get('theme') as string | undefined) || 'dark').toLowerCase();
+      document.documentElement.dataset.theme = themeVal.includes('light') ? 'light' : 'dark';
+    }
     if (scaleEl && activeCell) {
       const scaleMode = String(activeCell.chart.renderer.get('scaleMode') || 'price');
       const isLog = Boolean(activeCell.chart.renderer.get('logScale'));
+      const chartType = String(activeCell.chart.renderer.get('seriesType') || activeCell.chart.renderer.get('chartType') || 'candles');
       const label = isLog
         ? (currentLocale === 'fa' ? 'مقیاس: لگاریتمی' : 'Scale: Logarithmic')
         : scaleMode === 'percent'
@@ -573,7 +578,7 @@ async function bootstrap() {
           : scaleMode === 'indexed'
             ? (currentLocale === 'fa' ? 'مقیاس: شاخص ۱۰۰' : 'Scale: Indexed to 100')
             : (currentLocale === 'fa' ? 'مقیاس: عادی' : 'Scale: Regular');
-      scaleEl.textContent = label;
+      scaleEl.textContent = `${chartType} · ${label}`;
     }
     if (replayActive) { replayBanner(); return; }
     const active = getActiveSeries();
@@ -591,9 +596,18 @@ async function bootstrap() {
     cell.chart.renderer.onConfigChanged(syncActiveCellContext);
   };
   for (const cell of ws.cells()) bindActiveCellContext(cell);
+  let multiChartWarned = false;
   ws.on('cell:created', ({ id }) => {
     const cell = ws.cell(id);
     if (cell) bindActiveCellContext(cell);
+    if (!multiChartWarned && ws.cells().length >= 4) {
+      multiChartWarned = true;
+      showNotice(
+        currentLocale === 'fa'
+          ? 'حالت چندچارت فعال است: همه پنل‌ها از سقف مشترک ۹۶ درخواست در دقیقه استفاده می‌کنند.'
+          : 'Multi-chart active: all panels share the 96 requests/minute feed budget.'
+      );
+    }
   });
   ws.on('cell:active', syncActiveCellContext);
   syncActiveCellContext();

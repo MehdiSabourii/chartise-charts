@@ -157,3 +157,65 @@ test('CHUI-11: Replay panel enforces date bounds, disables Play when inactive, s
   assert.ok(ext.includes("makeButton(doc, labels(ctx, 'Reset', 'بازنشانی')"));
   assert.ok(ext.includes("labels(ctx, 'Replay completed', 'ریپلی به پایان رسید')"));
 });
+
+test('CE12: getCalendar treats NYD (2027-01-01) and Christmas UTC as closed for non-crypto FX/metals', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('./chartiseProvider.ts', import.meta.url), 'utf8');
+  assert.ok(src.includes('const isHoliday = (month === 0 && date === 1) || (month === 11 && date === 25);'));
+  assert.ok(src.includes('const isClosed = isHoliday || day === 6'));
+});
+
+test('CHUI-10, CHUI-12, CHUI-22, CHUI-24: feed identity/reason, replay mismatch guard, multi-chart budget notice, theme & chart type pill', async () => {
+  const fs = await import('node:fs');
+  const main = fs.readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
+  assert.ok(main.includes('badge.title = [snap.sourceLabel, snap.provider, snap.freshness'));
+  assert.ok(main.includes('ws.cells().length >= 4'));
+  assert.ok(main.includes('document.documentElement.dataset.theme'));
+  assert.ok(main.includes("scaleEl.textContent = `${chartType} · ${label}`;"));
+  const css = fs.readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+  assert.ok(css.includes(':root[data-theme="light"]'));
+  const ext = fs.readFileSync(new URL('./extensions.ts', import.meta.url), 'utf8');
+  assert.ok(ext.includes('const replayMismatch = inReplay &&'));
+  assert.ok(ext.includes("ctx.chart.on('market:changed', render)"));
+  const provider = fs.readFileSync(new URL('./chartiseProvider.ts', import.meta.url), 'utf8');
+  assert.ok(provider.includes('message: q ? null : previous?.message ?? null'));
+});
+
+test('CHUI-17: paperAccount updateBrackets & calculateRiskQuantity validate SL/TP and unit sizing', async () => {
+  const { newPaperAccount, openPosition, updateBrackets, calculateRiskQuantity } = await import('./paperAccount.ts');
+  const acc = newPaperAccount(10_000, 10);
+  const ok = openPosition(
+    acc,
+    { id: 'p1', symbol: 'EURUSD', currency: 'USD', side: 'long', quantity: 1000, type: 'market', triggerPrice: 1.1, feeBps: 0, stopLoss: 1.09, takeProfit: 1.12, createdAt: 1 },
+    1.1, 1, 1.1, 2, new Map()
+  );
+  assert.equal(ok, true);
+  assert.equal(updateBrackets(acc, 'p1', 1.095, 1.13), true);
+  assert.equal(acc.positions[0].stopLoss, 1.095);
+  assert.equal(acc.positions[0].takeProfit, 1.13);
+  // Reject invalid long SL >= entryPrice
+  assert.equal(updateBrackets(acc, 'p1', 1.11, 1.13), false);
+  // 1% of 10,000 = 100 USD; stop distance 0.01 * rate 1 => 10,000 units
+  const sized = calculateRiskQuantity(10_000, 1, 1.10, 1.09, 1);
+  assert.ok(sized !== null && Math.abs(sized - 10_000) < 1e-6);
+  assert.equal(calculateRiskQuantity(10_000, 1, 1.10, 1.10, 1), null);
+});
+
+test('CHUI-19, CHUI-21, CHUI-23: Pine script title/ARIA, alerts filter & localized errors, landmark ARIA attributes', async () => {
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('id="notice-banner" class="notice-banner" role="status" aria-live="polite"'));
+  assert.ok(html.includes('id="feed-badge" class="feed-badge status-loading" aria-live="polite"'));
+  const pine = fs.readFileSync(new URL('./pineEditor.ts', import.meta.url), 'utf8');
+  assert.ok(pine.includes("source.setAttribute('aria-label'"));
+  assert.ok(pine.includes("const scriptName = titleMatch ? titleMatch[2].slice(0, 48) : 'Pine script';"));
+  const alerts = fs.readFileSync(new URL('./accountPanel.ts', import.meta.url), 'utf8');
+  assert.ok(alerts.includes('const errorText=(code:string)=>'));
+  assert.ok(alerts.includes("tr('Mark all read','همه خوانده شد')"));
+  assert.ok(alerts.includes("new Date(a.triggered_at).toLocaleString(fa?'fa-IR':'en-US')"));
+  const ext = fs.readFileSync(new URL('./extensions.ts', import.meta.url), 'utf8');
+  assert.ok(ext.includes("search.setAttribute('aria-label'"));
+  assert.ok(ext.includes("date.setAttribute('aria-label'"));
+  assert.ok(ext.includes("delay.setAttribute('aria-label'"));
+  assert.ok(ext.includes("status.setAttribute('role', 'status');"));
+});

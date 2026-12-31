@@ -63,6 +63,7 @@ export function registerPineEditor(preferences:SyncStorage,cloud:boolean): void 
       source.dir = 'ltr';
       source.spellcheck = false;
       source.maxLength = MAX_SOURCE;
+      source.setAttribute('aria-label', tr('Pine script source code', 'کد اسکریپت Pine'));
       source.style.cssText = 'min-height:180px;flex:1;resize:vertical;font:13px/1.6 monospace;white-space:pre;tab-size:4';
       try { source.value = preferences.get(DRAFT_KEY) ?? ''; } catch { /* unavailable */ }
       const note = doc.createElement('p');
@@ -130,7 +131,9 @@ export function registerPineEditor(preferences:SyncStorage,cloud:boolean): void 
         try {
           await ensureEngine(chart);
           if (ctx.chart !== chart || !run.disabled || (ctx as WorkspaceWidgetContext).replay.state.active) { finish(tr('Chart changed. Please run again.', 'چارت تغییر کرد؛ دوباره اجرا کنید.')); return; }
-          ctx.addIndicator({ id, name: 'Pine script', language: 'pine', script });
+          const titleMatch = /(?:indicator|strategy)\s*\(\s*(['"])([^'"]+)\1/.exec(script);
+          const scriptName = titleMatch ? titleMatch[2].slice(0, 48) : 'Pine script';
+          ctx.addIndicator({ id, name: scriptName, language: 'pine', script });
           const handle = chart.indicators().find(i => i.id === id);
           if (!handle) { finish(tr('Indicator could not be added.', 'افزودن اندیکاتور ناموفق بود.')); return; }
           onReady = handle.on('ready', () => finish(tr('Indicator added.', 'اندیکاتور اضافه شد.')));

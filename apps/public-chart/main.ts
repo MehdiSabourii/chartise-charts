@@ -157,6 +157,15 @@ function createReadOnlySharedStorage(sharedJson: string): WidgetStorage {
   };
 }
 
+function createPreviewEphemeralStorage(): WidgetStorage {
+  const mem = new Map<string, string>();
+  return {
+    get: (key) => mem.get(key) ?? null,
+    set: (key, value) => { mem.set(key, value); },
+    remove: (key) => { mem.delete(key); }
+  };
+}
+
 function showNotice(
   message: string,
   actions: Array<{ label: string; onClick: () => void; primary?: boolean }> = []
@@ -192,6 +201,7 @@ function updateFeedBanner(snap: FeedStatusSnapshot, locale: UiLocale) {
   const meta = document.getElementById('feed-meta');
   if (badge) {
     badge.className = `feed-badge status-${snap.status}`;
+    badge.title = [snap.sourceLabel, snap.provider, snap.freshness, snap.symbol, snap.timeframe, snap.message].filter(Boolean).join(' · ');
     badge.textContent =
       snap.status === 'live'
         ? t.statusLive
@@ -211,10 +221,9 @@ function updateFeedBanner(snap: FeedStatusSnapshot, locale: UiLocale) {
           second: '2-digit'
         })
       : '';
-    meta.textContent =
-      snap.status === 'unavailable' || snap.status === 'error'
-        ? [timeText, snap.message].filter(Boolean).join(' • ')
-        : timeText;
+    const sourcePart = [snap.sourceLabel, snap.provider ? `(${snap.provider})` : ''].filter(Boolean).join(' ');
+    const freshnessPart = snap.freshness ? snap.freshness : '';
+    meta.textContent = [sourcePart, freshnessPart, timeText, snap.message].filter(Boolean).join(' • ');
   }
 }
 
@@ -270,7 +279,7 @@ async function bootstrap() {
 
   const [,cloud] = await Promise.all([provider.loadCatalog(),cloudPromise]);
   const accountStorage = cloud.userId?cloud.storage:localGuestStorage;
-  const preferenceStorage = cloud.userId?cloud.storage:rawPreferences;
+  const preferenceStorage = isSharedPreview ? createPreviewEphemeralStorage() : (cloud.userId ? cloud.storage : rawPreferences);
   const activeStorage = sharedSnapshotJson ? createReadOnlySharedStorage(sharedSnapshotJson) : accountStorage;
   const persistenceNote = () => {
     const node=document.getElementById('attribution-note');
@@ -352,8 +361,8 @@ async function bootstrap() {
   });
 
   // Contributed panels require an active chart; mount them after the workspace builds its cells.
-  registerChartisePublicPanels(provider, preferenceStorage, cloud.userId);
-  registerPineEditor(preferenceStorage, !!cloud.userId);
+  registerChartisePublicPanels(provider, preferenceStorage, isSharedPreview ? null : cloud.userId);
+  registerPineEditor(preferenceStorage, !isSharedPreview && !!cloud.userId);
   registerAccountPanels(cloud,guestDocuments,provider,isEmbed,isSharedPreview);
   if(cloud.userId&&!isEmbed&&!isSharedPreview){const {registerServerPaperPanel}=await import('./serverPaperPanel');registerServerPaperPanel(cloud,provider,isEmbed,isSharedPreview);}
   registerStrategyTester();
@@ -391,7 +400,22 @@ async function bootstrap() {
         label: t.saveShared,
         primary: true,
         onClick: () => {
-          void (async()=>{await accountStorage.set(PERSIST_KEY,sharedSnapshotJson);if(cloud.userId&&!await cloud.flush()){showNotice(currentLocale==='fa'?'ذخیره ابری تأیید نشد.':'Cloud save not confirmed.');return;}window.location.href=`${window.location.origin}${window.location.pathname}`;})();
+          void (async () => {
+            const msgConfirm = currentLocale === 'fa'
+              ? 'با ذخیره این تحلیل مشترک، طرح فعلی شما با یک نسخه پشتیبان موقت جایگزین می‌شود. ادامه می‌دهید؟'
+              : 'Saving this shared analysis will replace your current layout (a backup copy will be kept). Continue?';
+            const existing = await accountStorage.get(PERSIST_KEY);
+            if (existing && !window.confirm(msgConfirm)) return;
+            if (existing) {
+              try { await accountStorage.set(`${PERSIST_KEY}:backup`, existing); } catch { /* ignore backup quota */ }
+            }
+            await accountStorage.set(PERSIST_KEY, sharedSnapshotJson);
+            if (cloud.userId && !await cloud.flush()) {
+              showNotice(currentLocale === 'fa' ? 'ذخیره ابری تأیید نشد.' : 'Cloud save not confirmed.');
+              return;
+            }
+            window.location.href = `${window.location.origin}${window.location.pathname}`;
+          })();
         }
       },
       {
@@ -423,6 +447,16 @@ async function bootstrap() {
       window.localStorage.setItem(LANG_KEY, currentLocale);
     } catch {
       // ignore storage errors
+    }
+    // CHUI-06: Keep URL lang parameter synchronized so reload preserves the selected language.
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (nextUrl.searchParams.has('lang')) {
+        nextUrl.searchParams.set('lang', currentLocale);
+        window.history.replaceState({}, '', nextUrl.toString());
+      }
+    } catch {
+      // ignore history errors
     }
     applyShellLanguage(currentLocale);persistenceNote();
     ws.setLocale({
@@ -475,8 +509,19 @@ async function bootstrap() {
       // Sharing a layout must not share executable user scripts or auto-run them.
       for (const cell of snapshot.charts) if (cell.ext) delete cell.ext['chartise.pine'];
       const snapshotJson = JSON.stringify(snapshot);
-      if (snapshotJson.length > 100_000) { ctx.toast('Analysis is too large to share as a URL.', 'error'); return; }
-      const url = `${buildMarketShareUrl()}#analysis=${encodeAnalysisPayload(String(snapshotJson))}`;
+      // CHUI-02: Validate the encoded Base64URL length against the exact decoder limit (200,000),
+      // so multi-byte Persian UTF-8 payloads can never report a false copy success that fails to decode.
+      const encoded = encodeAnalysisPayload(snapshotJson);
+      if (encoded.length > 200_000) {
+        ctx.toast(
+          currentLocale === 'fa'
+            ? 'حجم تحلیل برای اشتراک‌گذاری با لینک بیش از حد مجاز است.'
+            : 'Analysis is too large to share as a URL.',
+          'error'
+        );
+        return;
+      }
+      const url = `${buildMarketShareUrl()}#analysis=${encoded}`;
       try {
         await navigator.clipboard.writeText(url);
         ctx.toast(UI_STRINGS[currentLocale].shareCopied, 'success');
@@ -518,9 +563,14 @@ async function bootstrap() {
   const syncActiveCellContext = () => {
     const activeCell = getActiveCell();
     const scaleEl = document.getElementById('chartise-scale-mode');
+    if (activeCell) {
+      const themeVal = String((activeCell.chart.renderer.get('theme') as string | undefined) || 'dark').toLowerCase();
+      document.documentElement.dataset.theme = themeVal.includes('light') ? 'light' : 'dark';
+    }
     if (scaleEl && activeCell) {
       const scaleMode = String(activeCell.chart.renderer.get('scaleMode') || 'price');
       const isLog = Boolean(activeCell.chart.renderer.get('logScale'));
+      const chartType = String(activeCell.chart.renderer.get('seriesType') || activeCell.chart.renderer.get('chartType') || 'candles');
       const label = isLog
         ? (currentLocale === 'fa' ? 'مقیاس: لگاریتمی' : 'Scale: Logarithmic')
         : scaleMode === 'percent'
@@ -528,7 +578,7 @@ async function bootstrap() {
           : scaleMode === 'indexed'
             ? (currentLocale === 'fa' ? 'مقیاس: شاخص ۱۰۰' : 'Scale: Indexed to 100')
             : (currentLocale === 'fa' ? 'مقیاس: عادی' : 'Scale: Regular');
-      scaleEl.textContent = label;
+      scaleEl.textContent = `${chartType} · ${label}`;
     }
     if (replayActive) { replayBanner(); return; }
     const active = getActiveSeries();
@@ -546,9 +596,18 @@ async function bootstrap() {
     cell.chart.renderer.onConfigChanged(syncActiveCellContext);
   };
   for (const cell of ws.cells()) bindActiveCellContext(cell);
+  let multiChartWarned = false;
   ws.on('cell:created', ({ id }) => {
     const cell = ws.cell(id);
     if (cell) bindActiveCellContext(cell);
+    if (!multiChartWarned && ws.cells().length >= 4) {
+      multiChartWarned = true;
+      showNotice(
+        currentLocale === 'fa'
+          ? 'حالت چندچارت فعال است: همه پنل‌ها از سقف مشترک ۹۶ درخواست در دقیقه استفاده می‌کنند.'
+          : 'Multi-chart active: all panels share the 96 requests/minute feed budget.'
+      );
+    }
   });
   ws.on('cell:active', syncActiveCellContext);
   syncActiveCellContext();

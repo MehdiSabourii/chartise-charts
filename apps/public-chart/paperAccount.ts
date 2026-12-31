@@ -77,6 +77,33 @@ export function reserveOrder(a:PaperAccount,o:PaperOrder,rate:number,marks:Paper
 export function cancelPending(a:PaperAccount,id:string):boolean {
   const index=a.pending.findIndex(p=>p.id===id);if(index<0)return false;a.pending.splice(index,1);return true;
 }
+/** CHUI-17: Update SL/TP brackets on an open position or pending order with full validation. */
+export function updateBrackets(a:PaperAccount,id:string,stopLoss:number|null,takeProfit:number|null):boolean {
+  const sl=stopLoss===null?null:(positive(stopLoss)?stopLoss:NaN);
+  const tp=takeProfit===null?null:(positive(takeProfit)?takeProfit:NaN);
+  if((sl!==null&&!Number.isFinite(sl))||(tp!==null&&!Number.isFinite(tp)))return false;
+  const pos=a.positions.find(p=>p.id===id);
+  if(pos){
+    const candidate={...pos,stopLoss:sl,takeProfit:tp};
+    if(!validBrackets(candidate,pos.entryPrice))return false;
+    pos.stopLoss=sl;pos.takeProfit=tp;return true;
+  }
+  const pend=a.pending.find(p=>p.id===id);
+  if(pend){
+    const candidate={...pend,stopLoss:sl,takeProfit:tp};
+    if(!validBrackets(candidate,pend.triggerPrice))return false;
+    pend.stopLoss=sl;pend.takeProfit=tp;return true;
+  }
+  return false;
+}
+/** CHUI-17: Calculate position unit quantity from account equity, risk%, entry, SL, and FX rate. */
+export function calculateRiskQuantity(equity:number,riskPercent:number,entryPrice:number,stopLoss:number,rate:number):number|null {
+  if(!positive(equity)||!positive(riskPercent)||riskPercent>100||!positive(entryPrice)||!positive(stopLoss)||!positive(rate))return null;
+  const stopDist=Math.abs(entryPrice-stopLoss);
+  if(!positive(stopDist))return null;
+  const qty=(equity*(riskPercent/100))/(stopDist*rate);
+  return positive(qty)&&qty<=1e9?qty:null;
+}
 /** An executable pending order is cancelled if fresh execution conditions fail margin/bracket validation. */
 export function fillPending(a:PaperAccount,id:string,price:number,rate:number,markPrice:number,time:number,marks:PaperMarks):boolean {
   const o=a.pending.find(p=>p.id===id); if(!o)return false;
@@ -111,7 +138,7 @@ export function applyMarginStopOut(a: PaperAccount, marks: PaperMarks, time: num
   return trades;
 }
 const currencies=new Set(['USD','EUR','GBP','JPY','CHF','CAD','AUD','NZD','SGD','HKD','CNY','CNH','SEK','NOK','DKK','PLN','TRY','MXN','ZAR','HUF','CZK','THB','ILS','AED','SAR','INR','RUB','BRL','KRW','TWD']);
-const indexCurrencies: Record<string,string>={US30:'USD',NAS100:'USD',SPX500:'USD',US500:'USD',US2000:'USD',VIX:'USD',GER40:'EUR',DE40:'EUR',FRA40:'EUR',UK100:'GBP',JP225:'JPY',HK50:'HKD',AUS200:'AUD',EU50:'EUR'};
+const indexCurrencies: Record<string,string>={US30:'USD',NAS100:'USD',SPX500:'USD',US500:'USD',US2000:'USD',VIX:'USD',GER40:'EUR',DE40:'EUR',FRA40:'EUR',UK100:'GBP',JP225:'JPY',JPN225:'JPY',NI225:'JPY',NIKKEI:'JPY',HK50:'HKD',AUS200:'AUD',EU50:'EUR',EUSTX50:'EUR',STOXX50:'EUR'};
 /** The public catalog does not supply contract multipliers or quote-currency metadata.
  * Only unambiguous currency pairs, US stocks and explicitly modeled indexes are eligible. */
 export function quoteCurrency(symbol:string,assetClass:string,exchange:string):string|null {
@@ -121,10 +148,18 @@ export function quoteCurrency(symbol:string,assetClass:string,exchange:string):s
   return null;
 }
 export function usdRate(currency:string,pair:string,price:number):number|null {
-  if(currency==='USD')return 1;
+  const c = String(currency || '').trim().toUpperCase();
+  const p = String(pair || '').trim().toUpperCase();
+  if(c==='USD')return 1;
+  // CE24: Explicit USDT handling so BTCUSDT with catalog & quote never deadlocks on missing USDTUSD pair.
+  if(c==='USDT' && (p==='USDT' || p==='USDTUSD' || p==='USDUSDT')) {
+    if(p==='USDT') return positive(price) ? price : 1;
+    if(!positive(price)) return null;
+    return p==='USDTUSD' ? price : 1/price;
+  }
   if(!positive(price))return null;
-  if(pair===currency+'USD')return price;
-  if(pair==='USD'+currency)return 1/price;
+  if(p===c+'USD')return price;
+  if(p==='USD'+c)return 1/price;
   return null;
 }
 /** Candle execution: a gap at the open fills at the open; otherwise use the trigger.
@@ -150,5 +185,8 @@ export function restorePaperAccount(value: unknown): PaperAccount {
   if(a.positions.length+a.pending.length>20||!a.positions.every(validPosition)||!a.pending.every(p=>p&&validOrder(p)&&positive(p.triggerPrice)&&positive(p.reservedMargin))||!a.history.every(p=>validPosition(p)&&positive(p.exitPrice)&&positive(p.exitRate)&&Number.isFinite(p.exitFee)&&Number.isFinite(p.pnl)&&Number.isFinite(p.closedAt)))return newPaperAccount();
   const ids=[...a.positions,...a.pending,...a.history].map(p=>p.id);
   if(new Set(ids).size!==ids.length)return newPaperAccount();
+  // CE21: Verify balance reconciles with initialBalance + realized history PnL - open position entry fees.
+  const expectedBalance=a.initialBalance+a.history.reduce((sum,t)=>sum+t.pnl,0)-a.positions.reduce((sum,p)=>sum+p.entryFee,0);
+  if(!Number.isFinite(expectedBalance)||Math.abs(a.balance-expectedBalance)>Math.max(0.01,Math.abs(expectedBalance)*1e-6))return newPaperAccount();
   return a;
 }

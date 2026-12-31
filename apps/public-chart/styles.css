@@ -1,10 +1,21 @@
-:root {
+:root,
+:root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #151619;
   --bar: #151619;
   --border: rgba(255, 255, 255, 0.08);
   --text: #e2e8f0;
   --muted: #94a3b8;
+  --accent: #0781fe;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f8fafc;
+  --bar: #ffffff;
+  --border: rgba(15, 23, 42, 0.12);
+  --text: #0f172a;
+  --muted: #475569;
   --accent: #0781fe;
 }
 
@@ -164,7 +175,10 @@ body {
 @media (max-width: 760px) {
   #chartise-footer {
     gap: 8px;
-    padding-inline: 8px;
+    padding: 6px 8px;
+    height: auto;
+    min-height: 30px;
+    flex-wrap: wrap;
   }
   .footer-brand img {
     height: 16px;

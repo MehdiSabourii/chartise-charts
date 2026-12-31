@@ -82,7 +82,7 @@ export function registerStrategyTester(): () => void {
           result = snapshot.trades ?? [];
           exportButton.disabled = !result.length;
           status.textContent = tr('Pine engine simulation on loaded chart history; account currency defined by script. Not a broker backtest.', 'شبیه‌سازی موتور پایـن روی تاریخچه بارگذاری‌شده؛ ارز حساب بر اساس اسکریپت. بک‌تست بروکر نیست.') +
-            (snapshot.warnings?.length ? ' · ' + tr('Engine warnings: ', 'هشدارهای موتور: ') + snapshot.warnings.length : '');
+            (snapshot.warnings?.length ? ' · ' + tr('Engine warnings: ', 'هشدارهای موتور: ') + snapshot.warnings.join(' | ') : '');
           const heading = doc.createElement('strong'); heading.textContent = tr('Trades','معاملات') + ' (' + result.length + ')'; ledger.append(heading);
           for (const trade of result.slice(-100).reverse()) {
             const row = doc.createElement('div'); row.className = 'cp-item';
@@ -103,8 +103,10 @@ export function registerStrategyTester(): () => void {
       refreshButton.onclick = () => void refresh();
       exportButton.onclick = () => {
         if (!result.length || replay.state.active) return;
-        const url = URL.createObjectURL(new Blob([strategyCsv(result)], {type:'text/csv;charset=utf-8'}));
-        const a = doc.createElement('a'); a.href = url; a.download = 'chartise-strategy-trades.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const manifestHeader = `# manifest: exportedAt=${new Date().toISOString()} trades=${result.length} scriptId=${selected || 'unknown'}\n`;
+        const url = URL.createObjectURL(new Blob([manifestHeader + strategyCsv(result)], {type:'text/csv;charset=utf-8'}));
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const a = doc.createElement('a'); a.href = url; a.download = `chartise-strategy-trades-${stamp}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       };
       const bind = (chart: Vela) => {
         offs.forEach(off => off()); generation++; activeChart = chart; selected = ''; result = []; exportButton.disabled = true;

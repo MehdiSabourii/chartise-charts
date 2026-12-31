@@ -18,9 +18,10 @@ export interface DecodedBar extends OHLCV {
   provider?: string;
 }
 
-export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boolean }): DecodedBar[] {
+export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boolean; priceBasis?: 'BID' | 'ASK' | 'MID' }): DecodedBar[] {
   if (!Array.isArray(raw)) return [];
   const allowNeg = options?.allowNegativePrices === true;
+  const expectedBasis = options?.priceBasis;
   const bars = new Map<number, DecodedBar>();
   for (const row of raw) {
     if (!row || typeof row !== 'object') continue;
@@ -30,7 +31,12 @@ export function decodeBars(raw: unknown, options?: { allowNegativePrices?: boole
     if (time == null || open == null || high == null || low == null || close == null || volume === null || (volume !== undefined && volume < 0)) continue;
     if (!allowNeg && (open <= 0 || high <= 0 || low <= 0 || close <= 0)) continue;
     if (high < Math.max(open, close) || low > Math.min(open, close) || high < low) continue;
-    const priceBasis = typeof (row as any).priceBasis === 'string' ? (row as any).priceBasis : undefined;
+    const rawBasis = typeof (row as any).priceBasis === 'string' ? (row as any).priceBasis.trim().toUpperCase() : undefined;
+    // CE07: Never silently replace an ASK/MID bar with a BID bar (or mix price bases).
+    if (expectedBasis && rawBasis && rawBasis !== expectedBasis) continue;
+    const existing = bars.get(time);
+    if (existing && existing.priceBasis && rawBasis && existing.priceBasis !== rawBasis) continue;
+    const priceBasis = rawBasis;
     const provider = typeof (row as any).provider === 'string' ? (row as any).provider : undefined;
     bars.set(time, { time, open, high, low, close, ...(volume === undefined ? {} : { volume }), ...(priceBasis ? { priceBasis } : {}), ...(provider ? { provider } : {}) });
   }
@@ -61,8 +67,10 @@ export function validateBarCadence(bars: OHLCV[], timeframe: string): boolean {
   if (!expected) return true;
   // Reject smaller timeframe relabeled as larger timeframe (e.g. 1m bars labeled 5m)
   if (minDiff <= expected * 0.5) return false;
-  // Reject larger timeframe relabeled as smaller timeframe (e.g. 5m bars labeled 1m) when >= 3 bars present
-  if (diffs.length >= 2 && minDiff >= expected * 2 && diffs.every((d) => d % expected === 0 && d >= expected * 2)) return false;
+  // CE02: Reject off-grid intraday bar spacing (e.g. 90s series labeled 1m)
+  if (expected < 86_400_000 && diffs.some((d) => d % expected !== 0)) return false;
+  // CE03: Reject uniform larger timeframe relabeled as smaller (e.g. 5m bars labeled 1m), while allowing sparse legitimate gaps
+  if (diffs.length >= 1 && minDiff >= expected * 2 && diffs.every((d) => d === diffs[0] && d % expected === 0)) return false;
   return true;
 }
 
@@ -100,7 +108,16 @@ export function updateFormingBar(bar: DecodedBar, quote: PublicQuote, timeframe:
   const durations: Record<string, number> = { '1m': 60_000, '3m': 180_000, '5m': 300_000, '15m': 900_000, '30m': 1_800_000, '1h': 3_600_000, '2h': 7_200_000, '4h': 14_400_000, '1D': 86_400_000, '1W': 604_800_000 };
   const end = timeframe === '1M' ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) : bar.time + (durations[timeframe] ?? 0);
   if (quote.updatedAt >= end) return null;
-  const price = quote.bid ?? quote.last;
+  // CE07: Honor forming bar priceBasis instead of mixing BID into ASK/MID candles.
+  const basis = bar.priceBasis?.toUpperCase();
+  const price =
+    basis === 'ASK'
+      ? quote.ask
+      : basis === 'MID'
+        ? quote.bid != null && quote.ask != null
+          ? (quote.bid + quote.ask) / 2
+          : null
+        : quote.bid ?? quote.last;
   if (price == null) return null;
   return { ...bar, high: Math.max(bar.high, price), low: Math.min(bar.low, price), close: price };
 }

@@ -31,10 +31,10 @@ function panelStyle(doc: Document): void {
     .cp-panel * { box-sizing:border-box; }
     .cp-row { display:flex; align-items:center; gap:8px; min-width:0; }
     .cp-row > * { min-width:0; }
-    .cp-muted { color:#94a3b8; }
-    .cp-input,.cp-select { width:100%; min-height:34px; padding:6px 8px; border:1px solid rgba(148,163,184,.28); border-radius:6px; background:#17191e; color:inherit; font:inherit; }
-    .cp-button { min-height:32px; padding:5px 9px; border:1px solid rgba(148,163,184,.28); border-radius:6px; background:#20232a; color:inherit; font:inherit; cursor:pointer; white-space:nowrap; }
-    .cp-button:hover { background:#2c3039; }
+    .cp-muted { color:var(--vela-fg-muted, #94a3b8); }
+    .cp-input,.cp-select { width:100%; min-height:34px; padding:6px 8px; border:1px solid var(--vela-border, rgba(148,163,184,.28)); border-radius:6px; background:var(--vela-bg-panel, #17191e); color:inherit; font:inherit; }
+    .cp-button { min-height:32px; padding:5px 9px; border:1px solid var(--vela-border, rgba(148,163,184,.28)); border-radius:6px; background:var(--vela-bg-surface, #20232a); color:inherit; font:inherit; cursor:pointer; white-space:nowrap; }
+    .cp-button:hover { background:var(--vela-bg-hover, #2c3039); }
     .cp-button-primary { border-color:rgba(7,129,254,.6); background:rgba(7,129,254,.2); }
     .cp-button-danger { color:#fb7185; }
     .cp-list { display:flex; flex-direction:column; gap:4px; min-height:0; overflow:auto; }
@@ -113,6 +113,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       search.className = 'cp-input';
       search.type = 'search';
       search.placeholder = labels(ctx, 'Search symbols', 'جستجوی نمادها');
+      search.setAttribute('aria-label', labels(ctx, 'Search symbols', 'جستجوی نمادها'));
       const suggestions = doc.createElement('div');
       suggestions.className = 'cp-suggestions';
       const list = doc.createElement('div');
@@ -130,10 +131,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         name: x.name.slice(0, 40), symbols: [...new Set(x.symbols.filter(s => typeof s === 'string').map(s => provider.resolveAlias(s)))].slice(0, 20)
       })) : [];
       if (!watchlists.length) watchlists.push({ name: labels(ctx, 'Watchlist', 'دیده‌بان'), symbols });
-      let selectedList = 0;
-      symbols = watchlists[0]!.symbols;
+      const prefsKey = 'chartise-public-watch-prefs-v1';
+      const savedPrefs = readPreference<{ selectedList?: number; sort?: string }>(prefsKey, {});
+      let selectedList = typeof savedPrefs?.selectedList === 'number' && savedPrefs.selectedList >= 0 && savedPrefs.selectedList < watchlists.length ? savedPrefs.selectedList : 0;
+      symbols = watchlists[selectedList]!.symbols;
       let listRevision = 0;
-      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; writePreference(listsKey, watchlists); };
+      const savePrefs = () => writePreference(prefsKey, { selectedList, sort: sort.value });
+      const saveLists = () => { watchlists[selectedList]!.symbols = symbols; writePreference(listsKey, watchlists); savePrefs(); };
       const listPicker = doc.createElement('select');
       listPicker.className = 'cp-select';
       listPicker.setAttribute('aria-label', labels(ctx, 'Watchlists', 'دیده‌بان‌ها'));
@@ -149,7 +153,8 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       };
       const switchList = () => { symbols = watchlists[selectedList]!.symbols; listRevision++; quotes.clear(); renderLists(); void renderRows(); void refreshQuotes(); };
       listPicker.onchange = () => { saveLists(); selectedList = Number(listPicker.value); switchList(); };
-      sort.onchange = () => void renderRows();
+      if (savedPrefs?.sort && ['manual', 'symbol', 'spread'].includes(savedPrefs.sort)) sort.value = savedPrefs.sort;
+      sort.onchange = () => { savePrefs(); void renderRows(); };
       const createList = makeButton(doc, '+', () => {
         if (watchlists.length >= 8) { ctx.toast(labels(ctx, 'Maximum 8 lists.', 'حداکثر ۸ دیده‌بان.'), 'error'); return; }
         const name = window.prompt(labels(ctx, 'Watchlist name', 'نام دیده‌بان'))?.trim().slice(0, 40);
@@ -241,7 +246,13 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         const sorted = [...symbols];
         if (sort.value === 'symbol') sorted.sort((a,b) => a.localeCompare(b));
         if (sort.value === 'spread' && !workspaceReplay.state.active) {
-          const spread = (symbol: string) => { const q = quotes.get(symbol); return q?.ask != null && q.bid != null && isFreshQuote(q) ? q.ask - q.bid : Infinity; };
+          // CHUI-09: Compare relative spread ((ask - bid) / mid) so cross-asset sorting is meaningful.
+          const spread = (symbol: string) => {
+            const q = quotes.get(symbol);
+            if (!q || q.ask == null || q.bid == null || !isFreshQuote(q)) return Infinity;
+            const mid = (q.ask + q.bid) / 2;
+            return mid > 0 ? (q.ask - q.bid) / mid : Infinity;
+          };
           sorted.sort((a,b) => spread(a) - spread(b));
         }
         for (const symbol of sorted) {
@@ -312,6 +323,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           offPanels();
           offReplayStart(); offReplayEnd();
           offLocale();
+          offMarket();
           if (timer) clearInterval(timer);
         }
       } satisfies SidePanelHandle;
@@ -337,8 +349,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       const date = doc.createElement('input');
       date.className = 'cp-input';
       date.type = 'datetime-local';
+      date.setAttribute('aria-label', labels(ctx, 'Replay start date and time', 'تاریخ و ساعت شروع ریپلی'));
       const delay = doc.createElement('select');
       delay.className = 'cp-select';
+      delay.setAttribute('aria-label', labels(ctx, 'Replay playback speed', 'سرعت پخش ریپلی'));
       for (const [ms, title] of ([[2000, '0.5×'], [1000, '1×'], [500, '2×'], [250, '4×'], [125, '8×']] as const)) {
         const option = doc.createElement('option');
         option.value = String(ms);
@@ -349,6 +363,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
       controls.className = 'cp-toolbar';
       const status = doc.createElement('div');
       status.className = 'cp-muted';
+      status.setAttribute('role', 'status');
       const start = makeButton(doc, labels(ctx, 'Start from date', 'شروع از تاریخ'), () => void startReplay(), 'cp-button-primary');
       const step = makeButton(doc, labels(ctx, 'Step', 'یک کندل جلو'), () => { (ctx as WorkspaceWidgetContext).replay.step(); renderState(); });
       const play = makeButton(doc, labels(ctx, 'Play', 'پخش'), () => {
@@ -357,28 +372,49 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         else (ctx as WorkspaceWidgetContext).replay.play(Number(delay.value));
         renderState();
       });
-      const stop = makeButton(doc, labels(ctx, 'Stop', 'توقف'), () => { (ctx as WorkspaceWidgetContext).replay.stop(); renderState(); }, 'cp-button-danger');
-      controls.append(start, step, play, stop);
+      const stop = makeButton(doc, labels(ctx, 'Stop', 'توقف'), () => { lastEndReason = 'manual'; (ctx as WorkspaceWidgetContext).replay.stop(); renderState(); }, 'cp-button-danger');
+      const reset = makeButton(doc, labels(ctx, 'Reset', 'بازنشانی'), () => { if (lastFrom != null) void restartFrom(lastFrom); });
+      reset.disabled = true;
+      controls.append(start, step, play, reset, stop);
       root.append(range, date, delay, controls, status);
       body.replaceChildren(root);
 
       const replay = () => (ctx as WorkspaceWidgetContext).replay;
+      let lastFrom: number | null = null;
+      let lastEndReason: string | null = null;
+      const toLocalInput = (ms: number) => {
+        const d = new Date(ms);
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      };
       let offChart: Array<() => void> = [];
       const renderState = () => {
         const state = replay().state;
         const bounds = replay().bounds;
         if (bounds) {
+          date.min = toLocalInput(bounds.first);
+          date.max = toLocalInput(bounds.last);
           range.textContent = labels(ctx, 'Loaded history', 'بازهٔ دادهٔ بارگذاری‌شده') + ': ' +
             new Date(bounds.first).toLocaleString() + ' — ' + new Date(bounds.last).toLocaleString();
         } else {
+          date.min = '';
+          date.max = '';
           range.textContent = labels(ctx, 'Waiting for chart history…', 'در انتظار دادهٔ چارت…');
         }
+        start.textContent = labels(ctx, 'Start from date', 'شروع از تاریخ');
+        step.textContent = labels(ctx, 'Step', 'یک کندل جلو');
+        stop.textContent = labels(ctx, 'Stop', 'توقف');
+        reset.textContent = labels(ctx, 'Reset', 'بازنشانی');
         play.textContent = state.playing ? labels(ctx, 'Pause', 'مکث') : labels(ctx, 'Play', 'پخش');
+        play.disabled = !state.active || state.remaining <= 0;
         step.disabled = !state.active || state.remaining <= 0;
+        reset.disabled = lastFrom == null;
         stop.disabled = !state.active;
         status.textContent = state.active
           ? `${labels(ctx, 'Replay', 'ریپلی')}: ${state.cursorTime ? new Date(state.cursorTime).toLocaleString() : '…'} · ${state.remaining} ${labels(ctx, 'bars left', 'کندل باقی‌مانده')}`
-          : labels(ctx, 'Replay is stopped', 'ریپلی متوقف است');
+          : lastEndReason === 'complete' || lastEndReason === 'end'
+            ? labels(ctx, 'Replay completed', 'ریپلی به پایان رسید')
+            : labels(ctx, 'Replay is stopped', 'ریپلی متوقف است');
       };
       let offLocale: () => void = () => {};
       const bindChart = (chart: typeof ctx.chart) => {
@@ -390,20 +426,18 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           replay().on('replay:step', renderState),
           replay().on('replay:play', renderState),
           replay().on('replay:pause', renderState),
-          replay().on('replay:end', renderState),
+          replay().on('replay:end', (ev: any) => { lastEndReason = ev?.reason || 'complete'; renderState(); }),
           chart.on('market:changed', renderState)
         ];
         renderState();
       };
       delay.addEventListener('change', () => { if (replay().state.playing) replay().play(Number(delay.value)); });
-      const startReplay = async () => {
-        const from = new Date(date.value).getTime();
-        if (!Number.isFinite(from)) {
-          status.textContent = labels(ctx, 'Choose a valid date and time.', 'تاریخ و ساعت معتبر انتخاب کنید.');
-          return;
-        }
+      const restartFrom = async (from: number) => {
         start.disabled = true;
+        reset.disabled = true;
+        lastEndReason = null;
         try {
+          lastFrom = from;
           await replay().start({ from });
           renderState();
           if (!replay().state.active) status.textContent = labels(ctx, 'No history available at the selected time.', 'داده تاریخی برای زمان انتخابی موجود نیست.');
@@ -411,7 +445,16 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           status.textContent = error instanceof Error ? error.message : labels(ctx, 'Replay could not start.', 'ریپلی شروع نشد.');
         } finally {
           start.disabled = false;
+          reset.disabled = lastFrom == null;
         }
+      };
+      const startReplay = async () => {
+        const from = new Date(date.value).getTime();
+        if (!Number.isFinite(from)) {
+          status.textContent = labels(ctx, 'Choose a valid date and time.', 'تاریخ و ساعت معتبر انتخاب کنید.');
+          return;
+        }
+        await restartFrom(from);
       };
       bindChart(ctx.chart);
       const onChart = (chart: typeof ctx.chart) => bindChart(chart);
@@ -637,7 +680,11 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           field.append(title, amount); accountSummary.append(field);
         }
         reset.disabled = !writable || inReplay || submitting || refreshing;
-        submitLong.disabled = submitShort.disabled = !writable || submitting;
+        const replayMismatch = inReplay && (provider.resolveAlias(ctx.symbol) !== replaySymbol || (ctx.chart.market.timeframe ?? '') !== replayTimeframe);
+        if (replayMismatch) {
+          status.textContent = labels(ctx, `Replay active on ${replaySymbol} (${replayTimeframe}). Switch back to trade.`, `ریپلی روی ${replaySymbol} (${replayTimeframe}) فعال است؛ برای معامله برگردید.`);
+        }
+        submitLong.disabled = submitShort.disabled = !writable || submitting || replayMismatch;
         initialBalance.disabled = leverage.disabled = inReplay;
         replayResult.textContent = !inReplay && lastReplay ? labels(ctx, 'Last replay: ', 'آخرین ریپلی: ') + fmtPrice(lastReplay.balance) + ' USD · ' + lastReplay.history.length + labels(ctx, ' closed trades · ', ' معامله بسته · ') + lastReplay.positions.length + labels(ctx, ' open at end', ' باز در پایان') : '';
         positions.replaceChildren();
@@ -705,7 +752,10 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           row.append(text, cancel);
           pending.append(row);
         }
-        history.append(title(labels(ctx, 'Recent closed trades', 'معاملات بسته‌شدهٔ اخیر')));
+        const historyTitle = state.history.length > 20
+          ? labels(ctx, `Recent closed trades (showing 20 of ${state.history.length})`, `معاملات بسته‌شدهٔ اخیر (نمایش ۲۰ از ${state.history.length})`)
+          : labels(ctx, `Recent closed trades (${state.history.length})`, `معاملات بسته‌شدهٔ اخیر (${state.history.length})`);
+        history.append(title(historyTitle));
         for (const trade of state.history.slice(0, 20)) {
           const row = doc.createElement('div');
           row.className = 'cp-item';
@@ -725,7 +775,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
           history.append(empty);
         }
         accountNote.textContent = inReplay
-          ? labels(ctx, 'Separate replay account. Revealed OHLC only; stop wins ambiguous bars. Entries use candle triggers; newly filled brackets start next bar. No live FX conversion.', 'حساب مستقل ریپلی؛ فقط OHLC آشکارشده. حد ضرر در کندل مبهم مقدم است. سفارش با عبور از قیمت فعال می‌شود و حدها از کندل بعدی اجرا می‌شوند. بدون تبدیل زنده ارز.')
+          ? labels(ctx, 'Separate replay account. Revealed OHLC only; stop wins ambiguous bars. Open-bar fills evaluate stop/target on the same bar; intrabar fills check stop conservatively on the same bar. No live FX conversion.', 'حساب مستقل ریپلی؛ فقط OHLC آشکارشده. حد ضرر در کندل مبهم مقدم است. سفارش‌های پرشده در بازشدن کندل همان کندل بررسی می‌شوند و سفارش‌های میانی به‌صورت محافظه‌کارانه حد ضرر همان کندل را چک می‌کنند. بدون تبدیل زنده ارز.')
           : labels(ctx, 'Virtual USD account, units (not lots), fixed entry margin, fees per side in bps. FX conversion uses fresh prices; stop-out at 50% margin level. Execution only while this page is open.', 'حساب مجازی دلاری؛ حجم واحد، نه لات؛ مارجین ثابت ورود و کارمزد هر سمت به bps. تبدیل ارز با قیمت معتبر؛ توقف مارجین در سطح ۵۰٪. اجرا فقط در صفحه باز.');
       };
 
@@ -887,7 +937,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
                   const slHit = filledPos.side === 'long'
                     ? bar.low <= filledPos.stopLoss
                     : bar.high >= filledPos.stopLoss;
-                  if (slHit) closePosition(filledPos, filledPos.stopLoss, 'stop_loss');
+                  if (slHit) closePosition(filledPos, filledPos.stopLoss, 'stop-loss');
                 }
               }
             }
@@ -917,6 +967,7 @@ export function registerChartisePublicPanels(provider: ChartisePublicProvider, p
         }).catch(() => { if (!disposed) { writable = false; canWrite(); render(); } });
       } else canWrite();
       const offLocale = ctx.chart.on('locale:changed', render);
+      const offMarket = ctx.chart.on('market:changed', render);
       render();
       return {
         onChart: bindReplayChart,

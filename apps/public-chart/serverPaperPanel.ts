@@ -17,14 +17,26 @@ export function registerServerPaperPanel(cloud:ChartCloud,provider:ChartisePubli
     mount(ctx,body){
       const doc=body.ownerDocument,root=doc.createElement('section');root.className='cp-panel';root.style.overflowY='auto';body.replaceChildren(root);
       let state:State|null=null,disposed=false,busy=false,error='',timer:ReturnType<typeof setInterval>|null=null,seq=0;
-      let orderType='market',quantity='1',trigger='',stopLoss='',takeProfit='',fee='0',balance='10000',leverage='10';
+      let orderType='market',quantity='1',trigger='',stopLoss='',takeProfit='',fee='0',balance='10000',leverage='10',resetFormDirty=false;
       let uncertain:Record<string,unknown>|null=null;
       const tr=(en:string,fa:string)=>ctx.i18n.direction==='rtl'?fa:en;
       const replay=(ctx as WorkspaceWidgetContext).replay;
+      const isInputFocused=()=>root.contains(doc.activeElement)&&['INPUT','SELECT','TEXTAREA'].includes(doc.activeElement?.tagName??'');
       const refresh=async()=>{
-        if(disposed||busy||replay.state.active)return;if(root.contains(doc.activeElement)&&['INPUT','SELECT','TEXTAREA'].includes(doc.activeElement?.tagName??''))return;const id=++seq;
-        try{const data=await cloud.paper();if(disposed||seq!==id)return;state=data;error='';render();}
-        catch(e){if(disposed||seq!==id)return;error=e instanceof CloudError?e.code:'REQUEST_FAILED';render();}
+        if(disposed||busy||replay.state.active)return;if(isInputFocused())return;const id=++seq;
+        try{
+          const data=await cloud.paper();
+          if(disposed||seq!==id)return;
+          state=data;error='';
+          // CHUI-15: Hydrate reset form defaults from actual server account state until edited.
+          if(!resetFormDirty&&data?.account){
+            if((data.account as any).initialBalance!=null)balance=String((data.account as any).initialBalance);
+            if((data.account as any).leverage!=null)leverage=String((data.account as any).leverage);
+          }
+          // CHUI-16: Never destroy active input focus when a late fetch resolves.
+          if(!isInputFocused())render();
+        }
+        catch(e){if(disposed||seq!==id)return;error=e instanceof CloudError?e.code:'REQUEST_FAILED';if(!isInputFocused())render();}
       };
       const send=async(command:Record<string,unknown>,retry=false)=>{
         if(busy||!state||replay.state.active||(!retry&&uncertain))return;
@@ -63,18 +75,18 @@ export function registerServerPaperPanel(cloud:ChartCloud,provider:ChartisePubli
         const place=(side:'long'|'short')=>void send({action:'open',symbol:provider.resolveAlias(ctx.symbol),side,type:orderType,quantity:Number(quantity),triggerPrice:orderType==='market'?null:Number(trigger),feeBps:Number(fee),stopLoss:stopLoss===''?null:Number(stopLoss),takeProfit:takeProfit===''?null:Number(takeProfit)});
         actions.append(button(tr('Buy / Long','خرید / لانگ'),()=>place('long')),button(tr('Sell / Short','فروش / شورت'),()=>place('short')));root.append(actions);
         const list=el('section',undefined,'cp-section');list.append(el('strong',tr('Open positions','موقعیت‌های باز')));
-        for(const p of a.positions){const row=el('div',undefined,'cp-item');row.append(el('span',p.side.toUpperCase()+' '+p.symbol+' · '+format(p.quantity)+' @ '+format(p.entryPrice)),button(tr('Close','بستن'),()=>void send({action:'close',orderId:p.id})));list.append(row);}
+        for(const p of a.positions){const brackets=[p.stopLoss!=null?'SL '+format(p.stopLoss):'',p.takeProfit!=null?'TP '+format(p.takeProfit):''].filter(Boolean).join(' · ');const row=el('div',undefined,'cp-item');row.append(el('span',p.side.toUpperCase()+' '+p.symbol+' · '+format(p.quantity)+' @ '+format(p.entryPrice)+(brackets?' · '+brackets:'')),button(tr('Close','بستن'),()=>void send({action:'close',orderId:p.id})));list.append(row);}
         if(!a.positions.length)list.append(el('span',tr('No positions','بدون موقعیت'),'cp-muted'));
         list.append(el('strong',tr('Pending orders','سفارش‌های در انتظار')));
         for(const p of a.pending){const row=el('div',undefined,'cp-item');row.append(el('span',p.type.toUpperCase()+' '+p.side+' '+p.symbol+' @ '+format(p.triggerPrice)),button(tr('Cancel','لغو'),()=>void send({action:'cancel',orderId:p.id})));list.append(row);}
         if(!a.pending.length)list.append(el('span',tr('No pending orders','بدون سفارش معلق'),'cp-muted'));
-        list.append(el('strong',tr('Closed trades','معاملات بسته‌شده')+' ('+a.history.length+')'));
-        for(const p of a.history.slice(0,100)){const row=el('div',undefined,'cp-item');row.append(el('span',p.symbol+' · '+p.reason),el('strong',format(p.pnl)));list.append(row);}
+        list.append(el('strong',a.history.length>100?tr(`Closed trades (showing 100 of ${a.history.length})`,`معاملات بسته‌شده (نمایش ۱۰۰ از ${a.history.length})`):tr('Closed trades','معاملات بسته‌شده')+' ('+a.history.length+')'));
+        for(const p of a.history.slice(0,100)){const row=el('div',undefined,'cp-item');row.append(el('span',p.side.toUpperCase()+' '+p.symbol+' · '+format(p.quantity)+' · '+format(p.entryPrice)+' → '+format(p.exitPrice)+' · '+p.reason),el('strong',(p.pnl>=0?'+':'')+format(p.pnl)));list.append(row);}
         root.append(list);
         if(a.history.length)root.append(button(tr('Export full history','دانلود تمام تاریخچه'),()=>{
           const href=URL.createObjectURL(new Blob([JSON.stringify(a.history,null,2)],{type:'application/json'}));const link=el('a');link.href=href;link.download='chartise-server-paper-history.json';link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);
         }));
-        const settings=el('div',undefined,'cp-grid');settings.append(input(tr('Initial balance','موجودی اولیه'),balance,x=>balance=x),input(tr('Leverage','اهرم'),leverage,x=>leverage=x));root.append(settings);
+        const settings=el('div',undefined,'cp-grid');settings.append(input(tr('Initial balance','موجودی اولیه'),balance,x=>{resetFormDirty=true;balance=x;}),input(tr('Leverage','اهرم'),leverage,x=>{resetFormDirty=true;leverage=x;}));root.append(settings);
         root.append(button(tr('Reset virtual account','بازنشانی حساب مجازی'),()=>{if(confirm(tr('Reset balance and delete all virtual orders and history?','موجودی، سفارش‌ها و تاریخچه مجازی پاک شوند؟')))void send({action:'reset',initialBalance:Number(balance),leverage:Number(leverage),confirm:true});}));
       }
       const stop=()=>{if(timer){clearInterval(timer);timer=null;}};

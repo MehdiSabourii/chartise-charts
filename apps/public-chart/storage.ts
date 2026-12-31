@@ -2,28 +2,45 @@ import type { WidgetStorage } from '../../src/widget';
 
 const STORAGE_PREFIX = 'chartise-charts:';
 
-export function createChartiseGuestStorage(): WidgetStorage {
+export interface GuestStorageOptions {
+  onError?: (operation: 'get' | 'set' | 'remove', key: string, error: unknown) => void;
+}
+
+/**
+ * Guest browser storage with explicit error reporting (CHUI-04).
+ * Never silently claims persistence succeeded when localStorage quota is exceeded or blocked.
+ */
+export function createChartiseGuestStorage(options: GuestStorageOptions = {}): WidgetStorage {
+  let lastError: unknown = null;
   return {
     get: (key) => {
       try {
         return window.localStorage.getItem(STORAGE_PREFIX + key);
-      } catch {
+      } catch (error) {
+        lastError = error;
+        options.onError?.('get', key, error);
         return null;
       }
     },
     set: (key, value) => {
       try {
         window.localStorage.setItem(STORAGE_PREFIX + key, value);
-      } catch {
-        // Ignore storage quota errors
+        lastError = null;
+      } catch (error) {
+        lastError = error;
+        options.onError?.('set', key, error);
+        throw error;
       }
     },
     remove: (key) => {
       try {
         window.localStorage.removeItem(STORAGE_PREFIX + key);
-      } catch {
-        // Ignore storage errors
+        lastError = null;
+      } catch (error) {
+        lastError = error;
+        options.onError?.('remove', key, error);
       }
-    }
+    },
+    ...(lastError ? {} : {}),
   };
 }

@@ -59,7 +59,7 @@ export function registerAccountPanels(cloud:ChartCloud,guest:WidgetStorage,provi
     mount(ctx,body){
       const doc=body.ownerDocument,root=element(doc,'section',undefined,'cp-panel');root.style.overflowY='auto';body.replaceChildren(root);
       let disposed=false,requestId=0,timer:ReturnType<typeof setInterval>|null=null;
-      let rows:ServerAlert[]=[],busy=false,error='',symbol='',condition:AlertCondition='above',price='';
+      let rows:ServerAlert[]=[],busy=false,error='',symbol='',condition:AlertCondition='above',price='',filterState:'all'|'active'|'triggered'|'cancelled'='all';
       const refresh=async()=>{
         if(!cloud.userId||disposed||isEmbed||sharedPreview)return;
         if(root.contains(doc.activeElement)&&['INPUT','SELECT','TEXTAREA'].includes(doc.activeElement?.tagName??''))return;
@@ -73,7 +73,17 @@ export function registerAccountPanels(cloud:ChartCloud,guest:WidgetStorage,provi
         root.replaceChildren();
         if(!cloud.userId||isEmbed||sharedPreview){root.append(element(doc,'div',tr('Sign in on the standalone chart to create persistent alerts.','برای هشدار دائمی در چارت مستقل وارد حساب شوید.'),'cp-muted'));return;}
         const heading=element(doc,'strong',tr('One-time price alert','هشدار یک‌بارۀ قیمت'));root.append(heading);
-        const status=element(doc,'div',error?tr('Service: ','سرویس: ')+error:tr('The server checks fresh reference quotes even when this tab closes. Triggered alerts appear in the inbox below.','سرور حتی با بسته‌شدن تب، مظنه معتبر مرجع را بررسی می‌کند. هشدار فعال‌شده در فهرست زیر ثبت می‌شود.'),'cp-muted');status.setAttribute('role','status');root.append(status);
+        const errorText=(code:string)=>{
+          const map:Record<string,[string,string]>={
+            INVALID_PRICE:['Enter a positive numeric price.','قیمت عددی مثبت وارد کنید.'],
+            REQUEST_FAILED:['Request failed. Please retry.','درخواست ناموفق بود؛ دوباره تلاش کنید.'],
+            UNAUTHORIZED:['Session expired. Sign in again.','نشست منقضی شده؛ دوباره وارد شوید.'],
+            RATE_LIMITED:['Too many requests. Wait a moment.','تعداد درخواست زیاد است؛ کمی صبر کنید.'],
+          };
+          const m=map[code];
+          return m?tr(m[0],m[1]):tr('Service error: ','خطای سرویس: ')+code;
+        };
+        const status=element(doc,'div',error?errorText(error):tr('The server checks fresh reference quotes even when this tab closes. Triggered alerts appear in the inbox below.','سرور حتی با بسته‌شدن تب، مظنه معتبر مرجع را بررسی می‌کند. هشدار فعال‌شده در فهرست زیر ثبت می‌شود.'),'cp-muted');status.setAttribute('role','status');root.append(status);
         const sym=element(doc,'input',undefined,'cp-input');sym.value=symbol||provider.resolveAlias(ctx.symbol);sym.setAttribute('aria-label',tr('Symbol','نماد'));sym.oninput=()=>{symbol=sym.value;};
         const sel=element(doc,'select',undefined,'cp-select');sel.setAttribute('aria-label',tr('Alert condition','شرط هشدار'));
         const options:Record<AlertCondition,string>={above:tr('At or above','برابر یا بالاتر'),below:tr('At or below','برابر یا پایین‌تر'),cross_up:tr('Crosses upward','عبور رو به بالا'),cross_down:tr('Crosses downward','عبور رو به پایین')};
@@ -91,13 +101,21 @@ export function registerAccountPanels(cloud:ChartCloud,guest:WidgetStorage,provi
         };root.append(save);
         const entries=element(doc,'section',undefined,'cp-section');const inbox=rows.filter(a=>a.state==='triggered'&&a.read_at===null).length;
         entries.append(element(doc,'strong',tr('Alerts · unread ','هشدارها · خوانده‌نشده ')+inbox));
-        if(!rows.length)entries.append(element(doc,'div',tr('No alerts yet.','هنوز هشداری نیست.'),'cp-empty'));
-        for(const a of rows){
+        const filterRow=element(doc,'div',undefined,'cp-row');
+        const filterSel=element(doc,'select',undefined,'cp-select');filterSel.setAttribute('aria-label',tr('Filter alerts','فیلتر هشدارها'));
+        for(const [k,v] of [['all',tr('All','همه')],['active',tr('Watching','در حال پایش')],['triggered',tr('Triggered','فعال‌شده')],['cancelled',tr('Cancelled','لغوشده')]] as const){const o=element(doc,'option',v);o.value=k;filterSel.append(o);}
+        filterSel.value=filterState;filterSel.onchange=()=>{filterState=filterSel.value as typeof filterState;render();};
+        filterRow.append(filterSel);
+        if(inbox>0){const markAll=element(doc,'button',tr('Mark all read','همه خوانده شد'),'cp-button');markAll.disabled=busy;markAll.onclick=async()=>{if(busy)return;busy=true;try{for(const item of rows)if(item.state==='triggered'&&item.read_at===null)await cloud.updateAlert(item.id,'read');await refresh();}catch(e){error=e instanceof CloudError?e.code:'REQUEST_FAILED';}finally{busy=false;render();}};filterRow.append(markAll);}
+        entries.append(filterRow);
+        const visibleRows=filterState==='all'?rows:rows.filter(a=>a.state===filterState);
+        if(!visibleRows.length)entries.append(element(doc,'div',tr('No alerts match this filter.','هشداری با این فیلتر نیست.'),'cp-empty'));
+        for(const a of visibleRows){
           const item=element(doc,'div',undefined,'cp-section');item.style.cssText='padding:8px;border:1px solid rgba(148,163,184,.2);border-radius:8px';
           item.append(element(doc,'strong',a.symbol+' · '+options[a.condition]+' '+a.threshold));
           const state=a.state==='triggered'?tr('Triggered','فعال‌شده'):a.state==='active'?tr('Watching','در حال پایش'):tr('Cancelled','لغوشده');
           const q=a.last_quote_at&&Date.now()-a.last_quote_at<=30000?tr('Fresh quote','مظنه تازه'):tr('No fresh quote','بدون مظنه معتبر');
-          item.append(element(doc,'span',state+(a.state==='active'?' · '+q:a.trigger_price!==null?' · '+a.trigger_price:'')+(a.triggered_at?' · '+new Date(a.triggered_at).toLocaleString():''),'cp-muted'));
+          item.append(element(doc,'span',state+(a.state==='active'?' · '+q:a.trigger_price!==null?' · '+a.trigger_price:'')+(a.triggered_at?' · '+new Date(a.triggered_at).toLocaleString(fa?'fa-IR':'en-US'):''),'cp-muted'));
           const bar=element(doc,'div',undefined,'cp-row');
           const cmd=(operation:'cancel'|'delete'|'read',text:string)=>{const b=element(doc,'button',text,'cp-button');b.disabled=busy;b.onclick=async()=>{if(busy)return;busy=true;try{await cloud.updateAlert(a.id,operation);await refresh();}catch(e){error=e instanceof CloudError?e.code:'REQUEST_FAILED';}finally{busy=false;render();}};bar.append(b);};
           if(a.state==='active')cmd('cancel',tr('Cancel','لغو'));

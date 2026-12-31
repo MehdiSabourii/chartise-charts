@@ -241,11 +241,13 @@ export class ChartisePublicProvider implements DataProvider {
   }
 
   public resolveAlias(rawSymbol: string): string {
-    const clean = String(rawSymbol || 'XAUUSD')
-      .trim()
+    const trimmed = String(rawSymbol ?? '').trim();
+    if (!trimmed) return '';
+    const clean = trimmed
       .replace(/^chartise:/i, '')
       .toUpperCase()
       .replace(/[\s/._-]+/g, '');
+    if (!clean) return '';
     const list = this.symbolsCache || DEFAULT_FALLBACK_SYMBOLS;
     for (const item of list) {
       if (item.symbol === clean) return item.symbol;
@@ -254,7 +256,7 @@ export class ChartisePublicProvider implements DataProvider {
       }
     }
     if (clean === 'GOLD') return 'XAUUSD';
-    return clean || 'XAUUSD';
+    return clean;
   }
 
   public async listSymbols(): Promise<SymbolDescriptor[]> {
@@ -273,8 +275,9 @@ export class ChartisePublicProvider implements DataProvider {
   }
 
   public async getSymbolInfo(ticker: string): Promise<SymbolInfo | undefined> {
-    const canonical = this.resolveAlias(ticker);
     const catalog = await this.loadCatalog();
+    const canonical = this.resolveAlias(ticker);
+    if (!canonical) return undefined;
     const meta = catalog.find((s) => s.symbol === canonical);
     if (!meta) return undefined;
 
@@ -319,7 +322,10 @@ export class ChartisePublicProvider implements DataProvider {
       const d = new Date(cursor);
       const day = d.getUTCDay();
       const hour = d.getUTCHours();
-      const isClosed = day === 6 || (day === 0 && hour < 22) || (day === 5 && hour >= 22);
+      const month = d.getUTCMonth();
+      const date = d.getUTCDate();
+      const isHoliday = (month === 0 && date === 1) || (month === 11 && date === 25);
+      const isClosed = isHoliday || day === 6 || (day === 0 && hour < 22) || (day === 5 && hour >= 22);
       const segStart = Math.max(cursor, range.from);
       const segEnd = Math.min(cursor + HOUR_MS, range.to);
       if (!isClosed) {
@@ -482,7 +488,7 @@ export class ChartisePublicProvider implements DataProvider {
       const reportQuote = (q: PublicQuote | null) => {
         const previous = this.statusBySeries.get(key);
         const freshness = q?.freshness ?? (previous?.freshness === 'MARKET_CLOSED' ? 'MARKET_CLOSED' : 'DISCONNECTED');
-        this.emitStatus({ symbol, timeframe: tf, status: isFreshQuote(q) && this.lastBarBySeries.has(key) ? 'live' : !q && previous?.freshness === 'MARKET_CLOSED' ? 'historical' : previous?.updatedAt || q ? 'delayed' : 'unavailable', sourceLabel: q?.source ?? previous?.sourceLabel ?? 'Chartise Reference Feed', provider: q?.provider ?? 'chartise', freshness, updatedAt: q?.updatedAt ?? previous?.updatedAt ?? null });
+        this.emitStatus({ symbol, timeframe: tf, status: isFreshQuote(q) && this.lastBarBySeries.has(key) ? 'live' : !q && previous?.freshness === 'MARKET_CLOSED' ? 'historical' : previous?.updatedAt || q ? 'delayed' : 'unavailable', sourceLabel: q?.source ?? previous?.sourceLabel ?? 'Chartise Reference Feed', provider: q?.provider ?? 'chartise', freshness, updatedAt: q?.updatedAt ?? previous?.updatedAt ?? null, message: q ? null : previous?.message ?? null });
       };
       const pollQuote = async () => {
         if (stopped || quoteBusy) return;
